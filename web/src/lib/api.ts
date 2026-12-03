@@ -69,6 +69,8 @@ export class ApiRequestError extends Error {
 interface AuthProviders {
   google: boolean;
   github: boolean;
+  /** ARTPARK login (Keycloak), shared with other ARTPARK apps. */
+  keycloak: boolean;
   passkey: boolean;
 }
 
@@ -224,13 +226,24 @@ class ApiClient {
   }
 
   private async _doRefreshToken(): Promise<boolean> {
-    try {
-      const response = await fetch(`${API_URL}/web/auth/refresh`, {
+    const send = () =>
+      fetch(`${API_URL}/web/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({}),
       });
+
+    try {
+      let response = await send();
+
+      // Another tab may have refreshed with the same cookie a moment earlier.
+      // The server lets only one of them win, so wait briefly and try once more
+      // with the new cookie that tab received.
+      if (response.status === 401) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        response = await send();
+      }
 
       if (!response.ok) return false;
 
@@ -334,17 +347,31 @@ class ApiClient {
     return data;
   }
 
-  async logout() {
+  /**
+   * Log out of DataIO.
+   * Returns Keycloak's logout page for an ARTPARK SSO session (open it to log out
+   * of every ARTPARK app), otherwise null.
+   */
+  async logout(): Promise<string | null> {
+    let logoutUrl: string | null = null;
     try {
-      await this.request(
+      // Send the access token too (if any), so the server can still find an
+      // ARTPARK session when the refresh cookie is missing.
+      const data = await this.request<{ logout_url?: string }>(
         '/auth/logout',
-        { method: 'POST', body: JSON.stringify({}) },
+        {
+          method: 'POST',
+          body: JSON.stringify({}),
+          headers: this.accessToken ? { Authorization: `Bearer ${this.accessToken}` } : {},
+        },
         false
       );
+      logoutUrl = data?.logout_url ?? null;
     } catch {
       // Ignore logout errors
     }
     this.clearTokens();
+    return logoutUrl;
   }
 
   async listSessions() {
@@ -395,7 +422,7 @@ class ApiClient {
     return data;
   }
 
-  startOAuth(provider: 'google' | 'github', nextPath?: string) {
+  startOAuth(provider: 'google' | 'github' | 'keycloak', nextPath?: string) {
     const currentPath =
       nextPath ||
       (typeof window !== 'undefined'

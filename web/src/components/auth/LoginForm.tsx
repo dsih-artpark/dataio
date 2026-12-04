@@ -31,6 +31,15 @@ function GitHubIcon() {
   );
 }
 
+function ArtparkIcon() {
+  return (
+    <svg viewBox="0 0 24 24" class="h-5 w-5" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3Z" />
+      <path strokeLinecap="round" strokeLinejoin="round" d="m9 12 2 2 4-4" />
+    </svg>
+  );
+}
+
 function PasskeyIcon() {
   return (
     <svg viewBox="0 0 24 24" class="h-5 w-5" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8">
@@ -48,6 +57,7 @@ export default function LoginForm() {
   const [authProviders, setAuthProviders] = useState({
     google: false,
     github: false,
+    keycloak: false,
     passkey: isWebAuthnSupported(),
   });
 
@@ -61,6 +71,7 @@ export default function LoginForm() {
         setAuthProviders({
           google: false,
           github: false,
+          keycloak: false,
           passkey: isWebAuthnSupported(),
         });
       });
@@ -71,9 +82,17 @@ export default function LoginForm() {
     const verificationStatus = hash.get('verification_status');
     const verificationMessage = hash.get('verification_message');
     const nextTarget = hash.get('next');
+    // Set by the ARTPARK login when it could not finish (for example, a blocked account).
+    const oauthError = hash.get('error');
 
     if (nextTarget) {
       setPostLoginRedirect(nextTarget);
+    }
+
+    if (oauthError) {
+      setError(oauthError);
+      window.history.replaceState({}, document.title, '/login');
+      return;
     }
 
     if (verificationStatus === 'pending') {
@@ -257,6 +276,16 @@ export default function LoginForm() {
       )}
 
       <div class="space-y-3">
+        {authProviders.keycloak && (
+          <button
+            onClick={() => api.startOAuth('keycloak', getPostLoginRedirect())}
+            disabled={loading}
+            class="btn-secondary w-full flex items-center justify-center gap-3"
+          >
+            <ArtparkIcon />
+            Continue with ARTPARK
+          </button>
+        )}
         {authProviders.google && (
           <button
             onClick={() => api.startOAuth('google', getPostLoginRedirect())}
@@ -289,7 +318,7 @@ export default function LoginForm() {
         )}
       </div>
 
-      {(authProviders.google || authProviders.github || authProviders.passkey) && (
+      {(authProviders.keycloak || authProviders.google || authProviders.github || authProviders.passkey) && (
         <div class="relative">
           <div class="absolute inset-0 flex items-center">
             <div class="w-full border-t border-gray-200" />

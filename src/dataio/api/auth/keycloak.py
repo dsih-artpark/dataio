@@ -87,7 +87,7 @@ def logout_url() -> str:
 @lru_cache(maxsize=1)
 def _key_client() -> jwt.PyJWKClient:
     """Fetches (and caches) Keycloak's public signing keys."""
-    return jwt.PyJWKClient(f"{_realm_url()}/protocol/openid-connect/certs")
+    return jwt.PyJWKClient(f"{_realm_url()}/protocol/openid-connect/certs", timeout=TIMEOUT_SECONDS)
 
 
 def _decode(token: str, required: list[str]) -> dict:
@@ -132,8 +132,12 @@ def exchange_code(code: str, nonce: str) -> dict:
         id_token = None
     if not id_token:
         raise HTTPException(status_code=400, detail="ARTPARK login failed")
-    claims = _decode(id_token, ["sub", "exp", "iat", "nonce"])
+    # `sid` is required: ARTPARK logout finds DataIO sessions by it, so a session
+    # saved without one could never be ended from another ARTPARK app.
+    claims = _decode(id_token, ["sub", "exp", "iat", "nonce", "sid"])
     if not nonce or not hmac.compare_digest(str(claims["nonce"]), nonce):
+        raise HTTPException(status_code=400, detail="ARTPARK login failed")
+    if not isinstance(claims["sid"], str) or not claims["sid"].strip():
         raise HTTPException(status_code=400, detail="ARTPARK login failed")
     return claims
 

@@ -104,10 +104,22 @@ class ApiClient {
   }
 
   constructor() {
-    // Load tokens from sessionStorage on init
-    if (typeof window !== 'undefined') {
-      this.accessToken = sessionStorage.getItem('access_token');
+    if (typeof window === 'undefined') return;
+
+    // `?login=oauth` is added by the server after an OAuth login (ARTPARK, Google,
+    // GitHub). The refresh cookie now belongs to whoever just logged in, so drop
+    // the token this tab kept: it may be another user's. The next restoreSession()
+    // then refreshes from the new cookie.
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('login') === 'oauth') {
+      sessionStorage.removeItem('access_token');
+      url.searchParams.delete('login');
+      // Keep the #fragment: the login page reads its OAuth result from it.
+      window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+      return;
     }
+
+    this.accessToken = sessionStorage.getItem('access_token');
   }
 
   setTokens(accessToken: string) {
@@ -435,6 +447,9 @@ class ApiClient {
       } catch {
         // Ignore storage failures.
       }
+      // Backup for `?login=oauth`: a new login must never reuse this tab's old token.
+      // If the login is cancelled, the next page simply refreshes from the cookie.
+      this.clearTokens();
     }
 
     const params = new URLSearchParams({ next: currentPath });

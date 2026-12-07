@@ -15,7 +15,7 @@ import secrets
 import time
 from datetime import datetime
 from typing import List, Literal, Optional
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import (
     APIRouter,
@@ -443,6 +443,20 @@ def _safe_next(next: Optional[str]) -> str:
     return "/datasets"
 
 
+# Query flag the frontend reads on arrival: "the refresh cookie was just set by an
+# OAuth login, ignore any access token kept in this tab". Without it, a tab that
+# was logged in as someone else keeps acting as that person (web/src/lib/api.ts).
+OAUTH_LOGIN_MARKER = ("login", "oauth")
+
+
+def _with_login_marker(path: str) -> str:
+    """Add the OAuth login flag to a site path, keeping its query and #fragment."""
+    parts = urlsplit(path)
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    query.append(OAUTH_LOGIN_MARKER)
+    return urlunsplit(("", "", parts.path, urlencode(query), parts.fragment))
+
+
 @web_router.get("/auth/oauth/{provider}/start", tags=["auth"])
 async def start_oauth(
     provider: str,
@@ -466,7 +480,8 @@ async def start_oauth(
         and auth_service.has_active_keycloak_session(request.cookies.get(REFRESH_COOKIE_NAME))
     ):
         frontend_base = os.getenv("FRONTEND_URL", "http://localhost:3000")
-        return RedirectResponse(url=f"{frontend_base}{_safe_next(next)}", status_code=302)
+        # The cookie's ARTPARK session wins over whatever this tab had before.
+        return RedirectResponse(url=f"{frontend_base}{_with_login_marker(_safe_next(next))}", status_code=302)
 
     state = secrets.token_urlsafe(24)
     nonce = None
@@ -585,11 +600,9 @@ async def oauth_callback(
     if result.get("needs_passkey") or result.get("verification_status") == "pending":
         params["oauth"] = "success"
         params["next"] = next_target
-        redirect_target = f"{frontend_base}/login"
-        if params:
-            redirect_target = f"{redirect_target}#{urlencode(params)}"
+        redirect_target = f"{frontend_base}{_with_login_marker('/login')}#{urlencode(params)}"
     else:
-        redirect_target = f"{frontend_base}{next_target}"
+        redirect_target = f"{frontend_base}{_with_login_marker(next_target)}"
 
     response = RedirectResponse(url=redirect_target, status_code=302)
     _clear_oauth_cookies(response, provider)
@@ -599,7 +612,7 @@ async def oauth_callback(
 
 
 @web_router.post("/auth/oauth/keycloak/backchannel-logout", tags=["auth"])
-async def keycloak_backchannel_logout(
+def keycloak_backchannel_logout(
     response: Response,
     logout_token: str = Form(...),
     auth_service: WebAuthService = Depends(WebAuthService),
@@ -609,6 +622,9 @@ async def keycloak_backchannel_logout(
 
     Ends only the DataIO sessions made from that Keycloak session. Other DataIO
     sessions of the same user (OTP, passkey, Google, GitHub) stay logged in.
+
+    A plain `def` on purpose: checking the token can fetch Keycloak's keys over
+    the network, so FastAPI runs it in a thread and other requests are not held up.
     """
     response.headers["Cache-Control"] = "no-store"
     keycloak_sid = keycloak.verify_logout_token(logout_token)

@@ -226,8 +226,13 @@ def test_exchange_code_keycloak_down_is_400(monkeypatch):
         make_token(sub=None),
         make_token(nonce=None),
         make_token(nonce="other-nonce"),
+        make_token(sid=None),
+        make_token(sid=""),
     ],
-    ids=["wrong-signature", "wrong-audience", "wrong-issuer", "expired", "no-sub", "no-nonce", "wrong-nonce"],
+    ids=[
+        "wrong-signature", "wrong-audience", "wrong-issuer", "expired", "no-sub", "no-nonce", "wrong-nonce",
+        "no-sid", "empty-sid",
+    ],
 )
 def test_exchange_code_rejects_bad_id_tokens(monkeypatch, token):
     fake_token_endpoint(monkeypatch, FakeResponse(payload={"id_token": token}))
@@ -381,7 +386,7 @@ def test_silent_start_when_logged_in_goes_straight_to_the_page():
     )
 
     assert response.status_code == 302
-    assert response.headers["location"] == f"{FRONTEND}/dataset?id=7"
+    assert response.headers["location"] == f"{FRONTEND}/dataset?id=7&login=oauth"
     assert stub.calls == []
 
 
@@ -425,7 +430,21 @@ def test_start_replaces_unsafe_next(bad_next):
         params={"silent": "1", "next": bad_next},
         follow_redirects=False,
     )
-    assert response.headers["location"] == f"{FRONTEND}/datasets"
+    assert response.headers["location"] == f"{FRONTEND}/datasets?login=oauth"
+
+
+@pytest.mark.parametrize(
+    "path, expected",
+    [
+        ("/datasets", "/datasets?login=oauth"),
+        ("/dataset?id=7", "/dataset?id=7&login=oauth"),
+        ("/dataset?id=7#schema", "/dataset?id=7&login=oauth#schema"),
+        ("/login", "/login?login=oauth"),
+    ],
+    ids=["plain", "with-query", "with-fragment", "login"],
+)
+def test_login_marker_keeps_query_and_fragment(path, expected):
+    assert web._with_login_marker(path) == expected
 
 
 # --- Callback route -----------------------------------------------------
@@ -470,7 +489,7 @@ def test_callback_success_logs_in_and_opens_the_page():
     use_stub(CallbackStub(result={"access_token": "a", "refresh_token": "r", "needs_passkey": False}))
     start_trip()
     response = client.get("/api/v1/web/auth/oauth/keycloak/callback?code=c-1&state=state-1", follow_redirects=False)
-    assert response.headers["location"] == f"{FRONTEND}/dataset?id=7"
+    assert response.headers["location"] == f"{FRONTEND}/dataset?id=7&login=oauth"
     assert f"{web.REFRESH_COOKIE_NAME}=r" in response.headers.get("set-cookie", "")
 
 
@@ -478,7 +497,7 @@ def test_callback_pending_user_sees_the_pending_message():
     use_stub(CallbackStub(result={"verification_status": "pending", "verification_message": "Waiting"}))
     start_trip()
     response = client.get("/api/v1/web/auth/oauth/keycloak/callback?code=c-1&state=state-1", follow_redirects=False)
-    assert response.headers["location"].startswith(f"{FRONTEND}/login#")
+    assert response.headers["location"].startswith(f"{FRONTEND}/login?login=oauth#")
     assert "verification_status=pending" in response.headers["location"]
 
 

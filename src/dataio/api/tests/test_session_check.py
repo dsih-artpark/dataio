@@ -48,12 +48,14 @@ SESSION_ID = str(uuid.uuid4())
 
 
 class FakeQuery:
-    """Returns `result` from `.first()`, whatever the filter."""
+    """Returns `result` from `.first()`. Filter conditions are saved in `seen` as SQL text."""
 
-    def __init__(self, result):
+    def __init__(self, result, seen):
         self.result = result
+        self.seen = seen
 
     def filter(self, *args):
+        self.seen.extend(str(condition) for condition in args)
         return self
 
     def first(self):
@@ -61,14 +63,22 @@ class FakeQuery:
 
 
 class FakeDB:
-    """Answers `query(User)` with the user, and the session lookup with `session_row`."""
+    """
+    Answers `query(User)` with the user, and the session lookup with `session_row`.
+
+    The session lookup's filter conditions are kept in `session_filters`, so tests
+    can check that the real query asks for a session that is not revoked or expired.
+    """
 
     def __init__(self, user, session_row):
         self.user = user
         self.session_row = session_row
+        self.session_filters = []
 
     def query(self, model):
-        return FakeQuery(self.user if model is User else self.session_row)
+        if model is User:
+            return FakeQuery(self.user, [])
+        return FakeQuery(self.session_row, self.session_filters)
 
     def expunge(self, obj):
         pass
@@ -125,6 +135,13 @@ def test_ended_session_is_rejected_at_once(fake_db):
         call_with(jwt_module.create_access_token(EMAIL, session_id=SESSION_ID))
     assert exc.value.status_code == 401
     assert exc.value.detail.endswith("Session has ended")
+
+
+def test_session_check_asks_for_not_revoked_and_not_expired(fake_db):
+    # The fake database ignores filters, so check the conditions the real query sends.
+    call_with(jwt_module.create_access_token(EMAIL, session_id=SESSION_ID))
+    assert "sessions.revoked_at IS NULL" in fake_db.session_filters
+    assert any(f.startswith("sessions.expires_at >") for f in fake_db.session_filters)
 
 
 @pytest.mark.parametrize("bad_sid", ["not-a-uuid", ""], ids=["garbage", "empty"])

@@ -30,8 +30,9 @@ export default function UserMenu({ user }: UserMenuProps) {
   };
 
   const handleLogout = async () => {
-    await logout();
-    window.location.replace('/');
+    // An ARTPARK SSO session also logs out on Keycloak (and so on every ARTPARK app).
+    const keycloakLogoutUrl = await logout();
+    window.location.replace(keycloakLogoutUrl ?? '/');
   };
 
   return (

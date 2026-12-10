@@ -15,7 +15,7 @@ import secrets
 import time
 from datetime import datetime
 from typing import List, Literal, Optional
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import (
     APIRouter,
@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, ValidationError, mo
 
 from dataio.api.database.enums import VersionType
 from dataio.api.database.models import User
+from dataio.api.auth import keycloak
 from dataio.api.auth.jwt import REFRESH_COOKIE_NAME, get_current_web_user
 from dataio.api.auth.security import get_client_ip
 from dataio.api.models import (
@@ -166,6 +167,7 @@ class OAuthCallbackRequest(BaseModel):
 class AuthProvidersResponse(BaseModel):
     google: bool
     github: bool
+    keycloak: bool
     passkey: bool
 
 
@@ -220,6 +222,7 @@ async def get_auth_providers():
         "github": bool(
             os.getenv("GITHUB_OAUTH_CLIENT_ID") and os.getenv("GITHUB_OAUTH_CLIENT_SECRET")
         ),
+        "keycloak": keycloak.is_configured(),
         "passkey": True,
     }
 
@@ -303,15 +306,23 @@ async def logout(
 ):
     """
     Logout by revoking the current session.
+
+    For an ARTPARK SSO session the reply also has `logout_url` (Keycloak's
+    logout page). The browser opens it to log out of every ARTPARK app.
+    The access token (if sent) is only used to find the session when the
+    refresh cookie is missing.
     """
     refresh_token = (body.refresh_token if body else None) or (
         request.cookies.get(REFRESH_COOKIE_NAME) if request else None
     )
-    if refresh_token:
-        auth_service.logout(refresh_token)
+    auth_header = request.headers.get("authorization", "") if request else ""
+    access_token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else None
+    result = {"logged_out": True}
+    if refresh_token or access_token:
+        result = auth_service.logout(refresh_token, access_token=access_token)
     if response:
         clear_refresh_cookie(response)
-    return {"logged_out": True}
+    return result
 
 
 @web_router.post("/auth/logout-all", tags=["auth"])
@@ -425,52 +436,143 @@ async def verify_registration(
     return {k: v for k, v in result.items() if k != "refresh_token"}
 
 
+def _safe_next(next: Optional[str]) -> str:
+    """Only paths on this site are allowed after login; anything else goes to /datasets."""
+    if next and next.startswith("/") and not next.startswith("//") and "\\" not in next:
+        return next
+    return "/datasets"
+
+
+# Query flag the frontend reads on arrival: "the refresh cookie was just set by an
+# OAuth login, ignore any access token kept in this tab". Without it, a tab that
+# was logged in as someone else keeps acting as that person (web/src/lib/api.ts).
+OAUTH_LOGIN_MARKER = ("login", "oauth")
+
+
+def _with_login_marker(path: str) -> str:
+    """Add the OAuth login flag to a site path, keeping its query and #fragment."""
+    parts = urlsplit(path)
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    query.append(OAUTH_LOGIN_MARKER)
+    return urlunsplit(("", "", parts.path, urlencode(query), parts.fragment))
+
+
 @web_router.get("/auth/oauth/{provider}/start", tags=["auth"])
 async def start_oauth(
     provider: str,
     request: Request,
     next: Optional[str] = None,
+    silent: bool = False,
     auth_service: WebAuthService = Depends(WebAuthService),
 ):
+    """
+    Start an OAuth login (Google, GitHub or ARTPARK/Keycloak).
+
+    `silent=true` (ARTPARK only) is used by links from other ARTPARK apps:
+    - already logged in on DataIO through ARTPARK: go straight to `next`, no new session;
+    - otherwise ask Keycloak without showing a form (prompt=none). A DataIO
+      session from another login method does not count, since it may belong
+      to a different person than the one logged in to ARTPARK.
+    """
+    if (
+        silent
+        and provider == "keycloak"
+        and auth_service.has_active_keycloak_session(request.cookies.get(REFRESH_COOKIE_NAME))
+    ):
+        frontend_base = os.getenv("FRONTEND_URL", "http://localhost:3000")
+        # The cookie's ARTPARK session wins over whatever this tab had before.
+        return RedirectResponse(url=f"{frontend_base}{_with_login_marker(_safe_next(next))}", status_code=302)
+
     state = secrets.token_urlsafe(24)
-    redirect_url = auth_service.get_oauth_authorize_url(provider, state)
+    nonce = None
+    if provider == "keycloak":
+        nonce = secrets.token_urlsafe(24)
+        redirect_url = auth_service.get_oauth_authorize_url(provider, state, silent=silent, nonce=nonce)
+    else:
+        redirect_url = auth_service.get_oauth_authorize_url(provider, state)
     response = RedirectResponse(url=redirect_url, status_code=302)
+    _set_oauth_cookie(response, f"oauth_state_{provider}", state)
+    _set_oauth_cookie(response, f"oauth_next_{provider}", _safe_next(next))
+    if nonce:
+        _set_oauth_cookie(response, f"oauth_nonce_{provider}", nonce)
+    return response
+
+
+def _set_oauth_cookie(response: Response, key: str, value: str) -> None:
+    """Short-lived cookie that lives only for one login trip (10 minutes)."""
     response.set_cookie(
-        key=f"oauth_state_{provider}",
-        value=state,
+        key=key,
+        value=value,
         httponly=True,
         secure=os.getenv("COOKIE_SECURE", "false").lower() == "true",
         samesite="lax",
         max_age=600,
         path="/",
     )
-    safe_next = next if next and next.startswith("/") and not next.startswith("//") else "/datasets"
-    response.set_cookie(
-        key=f"oauth_next_{provider}",
-        value=safe_next,
-        httponly=True,
-        secure=os.getenv("COOKIE_SECURE", "false").lower() == "true",
-        samesite="lax",
-        max_age=600,
-        path="/",
-    )
+
+
+def _clear_oauth_cookies(response: Response, provider: str) -> None:
+    response.delete_cookie(key=f"oauth_state_{provider}", path="/")
+    response.delete_cookie(key=f"oauth_next_{provider}", path="/")
+    response.delete_cookie(key=f"oauth_nonce_{provider}", path="/")
+
+
+def _keycloak_redirect(url: str) -> RedirectResponse:
+    """Redirect that also clears the ARTPARK login trip cookies."""
+    response = RedirectResponse(url=url, status_code=302)
+    _clear_oauth_cookies(response, "keycloak")
     return response
 
 
 @web_router.get("/auth/oauth/{provider}/callback", tags=["auth"])
 async def oauth_callback(
     provider: str,
-    code: str,
-    state: str,
     request: Request,
+    code: Optional[str] = None,
+    state: Optional[str] = None,
+    error: Optional[str] = None,
     auth_service: WebAuthService = Depends(WebAuthService),
 ):
+    frontend_base = os.getenv('FRONTEND_URL', 'http://localhost:3000')
     expected_state = request.cookies.get(f"oauth_state_{provider}")
+
+    if provider == "keycloak":
+        # The ARTPARK login never shows an error page. A failed silent login (no
+        # Keycloak session) or a cancelled login opens the wanted page logged out.
+        next_page = _safe_next(request.cookies.get("oauth_next_keycloak"))
+        nonce = request.cookies.get("oauth_nonce_keycloak")
+        if error or not code or not nonce or not expected_state or expected_state != state:
+            return _keycloak_redirect(f"{frontend_base}{next_page}")
+
+    if not code:
+        raise HTTPException(status_code=400, detail="Missing OAuth code")
     if not expected_state or expected_state != state:
         raise HTTPException(status_code=400, detail="Invalid OAuth state")
 
     user_agent, ip_address = get_client_info(request)
-    if provider == "google":
+    if provider == "keycloak":
+        try:
+            result = auth_service.complete_keycloak_oauth(
+                code=code,
+                nonce=nonce,
+                user_agent=user_agent,
+                ip_address=ip_address,
+            )
+        except HTTPException as exc:
+            # For example a blocked account: show the reason on the login page.
+            # `next` is kept so the user still lands on the wanted page after
+            # logging in another way.
+            return _keycloak_redirect(
+                f"{frontend_base}/login#{urlencode({'error': exc.detail, 'next': next_page})}"
+            )
+        except Exception:
+            # Anything unexpected (for example a database error): never show a
+            # raw 500 page, send the user to the login page with a plain message.
+            logger.exception("ARTPARK login failed in the callback")
+            return _keycloak_redirect(
+                f"{frontend_base}/login#{urlencode({'error': 'ARTPARK login failed', 'next': next_page})}"
+            )
+    elif provider == "google":
         result = auth_service.complete_google_oauth(
             code=code,
             user_agent=user_agent,
@@ -485,9 +587,7 @@ async def oauth_callback(
     else:
         raise HTTPException(status_code=404, detail="Unsupported OAuth provider")
 
-    next_target = request.cookies.get(f"oauth_next_{provider}") or "/datasets"
-    if not next_target.startswith("/") or next_target.startswith("//"):
-        next_target = "/datasets"
+    next_target = _safe_next(request.cookies.get(f"oauth_next_{provider}"))
 
     params = {}
     if result.get("needs_passkey"):
@@ -497,22 +597,38 @@ async def oauth_callback(
     if result.get("verification_message"):
         params["verification_message"] = result["verification_message"]
 
-    frontend_base = os.getenv('FRONTEND_URL', 'http://localhost:3000')
     if result.get("needs_passkey") or result.get("verification_status") == "pending":
         params["oauth"] = "success"
         params["next"] = next_target
-        redirect_target = f"{frontend_base}/login"
-        if params:
-            redirect_target = f"{redirect_target}#{urlencode(params)}"
+        redirect_target = f"{frontend_base}{_with_login_marker('/login')}#{urlencode(params)}"
     else:
-        redirect_target = f"{frontend_base}{next_target}"
+        redirect_target = f"{frontend_base}{_with_login_marker(next_target)}"
 
     response = RedirectResponse(url=redirect_target, status_code=302)
-    response.delete_cookie(key=f"oauth_state_{provider}", path="/")
-    response.delete_cookie(key=f"oauth_next_{provider}", path="/")
+    _clear_oauth_cookies(response, provider)
     if result.get("refresh_token"):
         set_refresh_cookie(response, result["refresh_token"])
     return response
+
+
+@web_router.post("/auth/oauth/keycloak/backchannel-logout", tags=["auth"])
+def keycloak_backchannel_logout(
+    response: Response,
+    logout_token: str = Form(...),
+    auth_service: WebAuthService = Depends(WebAuthService),
+):
+    """
+    Keycloak calls this (server to server) when the user logs out on any ARTPARK app.
+
+    Ends only the DataIO sessions made from that Keycloak session. Other DataIO
+    sessions of the same user (OTP, passkey, Google, GitHub) stay logged in.
+
+    A plain `def` on purpose: checking the token can fetch Keycloak's keys over
+    the network, so FastAPI runs it in a thread and other requests are not held up.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    keycloak_sid = keycloak.verify_logout_token(logout_token)
+    return auth_service.logout_keycloak_session(keycloak_sid)
 
 
 # =============================================================================

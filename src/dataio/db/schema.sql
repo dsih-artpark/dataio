@@ -1010,7 +1010,8 @@ CREATE TABLE public.sessions (
     expires_at timestamp without time zone NOT NULL,
     revoked_at timestamp without time zone,
     refresh_token_jti_hash text,
-    last_seen_at timestamp without time zone DEFAULT now() NOT NULL
+    last_seen_at timestamp without time zone DEFAULT now() NOT NULL,
+    keycloak_sid text
 );
 
 
@@ -1668,6 +1669,13 @@ CREATE INDEX idx_reserved_raw_dataset_ids_category_id ON public.reserved_raw_dat
 --
 
 CREATE INDEX idx_sessions_expires_at ON public.sessions USING btree (expires_at);
+
+
+--
+-- Name: idx_sessions_keycloak_sid; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_sessions_keycloak_sid ON public.sessions USING btree (keycloak_sid) WHERE (keycloak_sid IS NOT NULL);
 
 
 --

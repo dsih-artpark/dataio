@@ -6,8 +6,9 @@ export default function Header() {
   const user = currentUser.value;
 
   const handleLogout = async () => {
-    await logout();
-    window.location.replace('/login');
+    // An ARTPARK SSO session also logs out on Keycloak (and so on every ARTPARK app).
+    const keycloakLogoutUrl = await logout();
+    window.location.replace(keycloakLogoutUrl ?? '/login');
   };
 
   return (

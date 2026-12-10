@@ -227,6 +227,8 @@ class Session(Base):
     last_seen_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     expires_at = Column(DateTime, nullable=False)
     revoked_at = Column(DateTime, nullable=True)
+    # Keycloak session id (sid) for ARTPARK SSO logins, so a Keycloak logout ends only this session.
+    keycloak_sid = Column(Text, nullable=True)
 
     # Relationship
     user = relationship("User", backref=backref("sessions", passive_deletes=True))

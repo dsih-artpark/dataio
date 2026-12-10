@@ -554,6 +554,11 @@ class WebAuthService(BaseService):
         current = find_session_for_logout(refresh_token, access_token)
         if refresh_token and revoke_session(refresh_token):
             self.logger.info("Session revoked successfully")
+        elif current and current.revoked_at is None:
+            # No usable refresh cookie, but the access token named the session:
+            # end that session too, so its access token stops working now.
+            if revoke_session_record(current.user_email, str(current.id)):
+                self.logger.info("Session revoked via access token")
         record_auth_event(event_type="logout", outcome="success")
         if current and current.keycloak_sid and keycloak.is_configured():
             return {"logged_out": True, "logout_url": keycloak.logout_url()}

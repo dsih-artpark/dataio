@@ -310,8 +310,11 @@ def test_complete_keycloak_oauth_needs_a_verified_email(monkeypatch, claims):
 
 
 class FakeSession:
-    def __init__(self, keycloak_sid):
+    def __init__(self, keycloak_sid, revoked_at=None):
         self.keycloak_sid = keycloak_sid
+        self.id = "session-1"
+        self.user_email = "ravi@artpark.in"
+        self.revoked_at = revoked_at
 
 
 @pytest.mark.parametrize(
@@ -338,11 +341,45 @@ def test_logout_without_cookie_still_gives_keycloak_page(monkeypatch):
     revoked = []
     monkeypatch.setattr(auth_service_module, "find_session_for_logout", find)
     monkeypatch.setattr(auth_service_module, "revoke_session", lambda token: revoked.append(token))
+    monkeypatch.setattr(auth_service_module, "revoke_session_record", lambda email, sid: True)
     monkeypatch.setattr(auth_service_module, "record_auth_event", lambda **kwargs: None)
     result = bare_service().logout(None, access_token="access-token")
     assert "logout_url" in result
     assert seen["args"] == (None, "access-token")
     assert revoked == []
+
+
+def test_logout_with_only_access_token_revokes_that_session(monkeypatch):
+    by_id = []
+    monkeypatch.setattr(auth_service_module, "find_session_for_logout", lambda refresh, access=None: FakeSession(None))
+    monkeypatch.setattr(auth_service_module, "revoke_session", lambda token: pytest.fail("no refresh token to revoke"))
+    monkeypatch.setattr(
+        auth_service_module, "revoke_session_record", lambda email, sid: by_id.append((email, sid)) or True
+    )
+    monkeypatch.setattr(auth_service_module, "record_auth_event", lambda **kwargs: None)
+    assert bare_service().logout(None, access_token="access-token") == {"logged_out": True}
+    assert by_id == [("ravi@artpark.in", "session-1")]
+
+
+def test_logout_falls_back_to_session_id_when_refresh_revoke_fails(monkeypatch):
+    by_id = []
+    monkeypatch.setattr(auth_service_module, "find_session_for_logout", lambda refresh, access=None: FakeSession(None))
+    monkeypatch.setattr(auth_service_module, "revoke_session", lambda token: False)
+    monkeypatch.setattr(
+        auth_service_module, "revoke_session_record", lambda email, sid: by_id.append((email, sid)) or True
+    )
+    monkeypatch.setattr(auth_service_module, "record_auth_event", lambda **kwargs: None)
+    bare_service().logout("expired-refresh", access_token="access-token")
+    assert by_id == [("ravi@artpark.in", "session-1")]
+
+
+def test_logout_skips_revoke_for_already_ended_session(monkeypatch):
+    monkeypatch.setattr(
+        auth_service_module, "find_session_for_logout", lambda refresh, access=None: FakeSession(None, revoked_at="t")
+    )
+    monkeypatch.setattr(auth_service_module, "revoke_session_record", lambda email, sid: pytest.fail("already revoked"))
+    monkeypatch.setattr(auth_service_module, "record_auth_event", lambda **kwargs: None)
+    assert bare_service().logout(None, access_token="access-token") == {"logged_out": True}
 
 
 def test_logout_keycloak_session_revokes_by_sid(monkeypatch):

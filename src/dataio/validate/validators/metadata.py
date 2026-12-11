@@ -82,7 +82,7 @@ def validate_metadata_contract(
         )
 
     for table_name, table in manifest.datasetTables.items():
-        if TABLE_NAME_RE.match(table_name) is None:
+        if TABLE_NAME_RE.fullmatch(table_name) is None:
             result.add_finding(
                 Finding(
                     severity="error",

@@ -292,10 +292,10 @@ datasetTables:
 
 @pytest.mark.parametrize(
     "table_name",
-    ["state_wise", "State-Wise", "state--wise", "-state", "state-", "state wise", "state.wise"],
+    ["state_wise", "State-Wise", "STATE", "state--wise", "-state", "state-", "state wise", "state.wise", "state\n"],
 )
 def test_table_name_must_be_lowercase_hyphenated(table_name):
-    manifest = TABLE_NAME_MANIFEST.format(table_name=f'"{table_name}"')
+    manifest = TABLE_NAME_MANIFEST.format(table_name=json.dumps(table_name))
     result = DataIOValidator().validate_tabular(manifest=manifest, data_files={})
     assert result.status == "fail"
     finding = next(f for f in result.findings if f.code == "invalid_table_name")
@@ -304,9 +304,9 @@ def test_table_name_must_be_lowercase_hyphenated(table_name):
     assert finding.path == f"datasetTables.{table_name}"
 
 
-@pytest.mark.parametrize("table_name", ["livestock", "state-wise-milk-production", "census-2019"])
+@pytest.mark.parametrize("table_name", ["livestock", "state-wise-milk-production", "census-2019", "2019"])
 def test_lowercase_hyphenated_table_name_passes(table_name):
-    manifest = TABLE_NAME_MANIFEST.format(table_name=table_name)
+    manifest = TABLE_NAME_MANIFEST.format(table_name=json.dumps(table_name))
     result = DataIOValidator().validate_tabular(manifest=manifest, data_files={})
     assert not any(f.code == "invalid_table_name" for f in result.findings)
 

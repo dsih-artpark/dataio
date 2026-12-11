@@ -358,6 +358,27 @@ def test_build_csv_paths_by_table_allows_unique_stems():
     assert result == {"foo": "dir_a/foo.csv", "bar": "dir_b/bar.csv"}
 
 
+def test_build_csv_paths_by_table_rejects_filenames_that_are_not_valid_table_names():
+    import pytest
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc_info:
+        draft_service.build_csv_paths_by_table(
+            ["up/State_Wise_Milk.csv", "up/Milk Production 2019.csv", "up/ok-table.csv"]
+        )
+
+    assert exc_info.value.status_code == 400
+    assert "State_Wise_Milk" in exc_info.value.detail
+    assert "Milk Production 2019" in exc_info.value.detail
+    assert "ok-table" not in exc_info.value.detail
+
+
+def test_build_csv_paths_by_table_allows_hyphenated_filenames():
+    result = draft_service.build_csv_paths_by_table(["up/state-wise-milk-2019.csv"])
+
+    assert result == {"state-wise-milk-2019": "up/state-wise-milk-2019.csv"}
+
+
 def test_merge_batch_manifests_single_batch_passes_through_unchanged():
     manifest = {"tables": {"main": {}}}
     flags = [{"field": "x", "reason": "y"}]

@@ -265,6 +265,49 @@ class FilestoreService(BaseService):
             )
         return table_sources
 
+    def read_table_head(
+        self,
+        dataset_id: str,
+        version_type: VersionType,
+        max_rows: int = 5,
+        max_bytes: int = 65536,
+    ) -> dict | None:
+        """First rows of the dataset's first CSV table (by file name).
+
+        Reads at most ``max_bytes`` with a ranged GET, so a preview never pulls
+        a whole file. Returns {"table": name, "columns": [...], "rows": [[...]]}
+        or None when the version has no CSV table.
+        """
+        import csv
+        import io
+
+        csv_keys = sorted(
+            key
+            for key in self._list_dataset_objects(dataset_id, version_type)
+            if Path(key).suffix.lower() == ".csv"
+        )
+        if not csv_keys:
+            return None
+        key = csv_keys[0]
+        body = self.bucket.Object(key).get(Range=f"bytes=0-{max_bytes - 1}")["Body"].read()
+        text = body.decode("utf-8-sig", errors="replace")
+        lines = text.splitlines()
+        # A ranged read usually ends mid-row: drop the cut-off last line.
+        if len(body) >= max_bytes and lines:
+            lines = lines[:-1]
+        reader = csv.reader(io.StringIO("\n".join(lines)))
+        header = next(reader, None)
+        if not header:
+            return None
+        rows = []
+        for row in reader:
+            if len(rows) >= max_rows:
+                break
+            if not any(cell.strip() for cell in row):
+                continue
+            rows.append((row + [""] * len(header))[: len(header)])
+        return {"table": Path(key).stem, "columns": header, "rows": rows}
+
     def get_geojson_validation_source(
         self,
         dataset_id: str,
@@ -396,6 +439,33 @@ class FilestoreService(BaseService):
             self.bucket.copy({"Bucket": self.bucket.name, "Key": key}, f"{archive_prefix}/{name}")
             copied.append(name)
         return archive_prefix, copied
+
+    def list_archives(self) -> tuple[list[dict], list[str]]:
+        """Groups archived files by archive folder, archive/filestore/<version>/<dataset_id>/<stamp>/.
+
+        Returns the folders (oldest stamp first) and any keys under archive/filestore/
+        that don't fit that layout, so they can be looked at rather than missed."""
+        archives: dict[str, dict] = {}
+        unrecognised = []
+        for obj in self.bucket.objects.filter(Prefix="archive/filestore/"):
+            if obj.key.endswith("/"):
+                continue
+            parts = obj.key.split("/", 5)
+            if len(parts) < 6 or not all(parts[2:6]):
+                unrecognised.append(obj.key)
+                continue
+            prefix = "/".join(parts[:5])
+            entry = archives.setdefault(prefix, {
+                "prefix": prefix,
+                "version_type": parts[2],
+                "dataset_id": parts[3],
+                "stamp": parts[4],
+                "files": 0,
+                "size": 0,
+            })
+            entry["files"] += 1
+            entry["size"] += obj.size
+        return sorted(archives.values(), key=lambda a: (a["stamp"], a["dataset_id"])), unrecognised
 
     def delete_dataset_version(self, dataset_id: str, version_type: VersionType) -> None:
         keys = [{"Key": key} for key in self._list_dataset_objects(dataset_id, version_type)]

@@ -269,6 +269,48 @@ datasetTables:
     assert any(f.code == "invalid_dataset_slug" for f in result.findings)
 
 
+TABLE_NAME_MANIFEST = """
+metadataSpecVersion: v2
+datasetTitle: Table Name Manifest
+datasetSlug: ts0001ds0001-table-name-manifest
+datasetDescription: Example
+source: Test
+category: {{ID: TS, name: Test}}
+collection: {{ID: TS0001, name: Tests}}
+datasetID: TS0001DS0001
+datasetKind: tabular
+datasetTables:
+  {table_name}:
+    dataDictionary:
+      year:
+        type: date
+        format: "%Y"
+        description: Year
+        nullable: false
+"""
+
+
+@pytest.mark.parametrize(
+    "table_name",
+    ["state_wise", "State-Wise", "STATE", "state--wise", "-state", "state-", "state wise", "state.wise", "state\n"],
+)
+def test_table_name_must_be_lowercase_hyphenated(table_name):
+    manifest = TABLE_NAME_MANIFEST.format(table_name=json.dumps(table_name))
+    result = DataIOValidator().validate_tabular(manifest=manifest, data_files={})
+    assert result.status == "fail"
+    finding = next(f for f in result.findings if f.code == "invalid_table_name")
+    assert finding.severity == "error"
+    assert finding.table == table_name
+    assert finding.path == f"datasetTables.{table_name}"
+
+
+@pytest.mark.parametrize("table_name", ["livestock", "state-wise-milk-production", "census-2019", "2019"])
+def test_lowercase_hyphenated_table_name_passes(table_name):
+    manifest = TABLE_NAME_MANIFEST.format(table_name=json.dumps(table_name))
+    result = DataIOValidator().validate_tabular(manifest=manifest, data_files={})
+    assert not any(f.code == "invalid_table_name" for f in result.findings)
+
+
 def test_unknown_declared_type_is_an_error():
     manifest = """
 metadataSpecVersion: v2

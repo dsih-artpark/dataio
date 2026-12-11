@@ -3,7 +3,10 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { marked } from 'marked';
 
 import { ApiRequestError, api } from '../../lib/api';
+import { ChangelogEntryForm, emptyChangelogDraft, isChangelogComplete, mergeSuggestedRows } from './ChangelogEntryForm';
 import type {
+  ChangelogDraft,
+  ChangeRow,
   AdminDatasetDetail,
   AdminDatasetPackagePreview,
   AdminDatasetSummary,
@@ -33,6 +36,7 @@ type DatasetFormState = {
   temporal_coverage_end_date: string;
   temporal_resolution: string;
   access_level: string;
+  licence: string;
   additional_metadata: string;
   tags: string;
   raw_dataset_ids: string[];
@@ -51,6 +55,7 @@ function emptyDatasetForm(): DatasetFormState {
     temporal_coverage_end_date: '',
     temporal_resolution: '',
     access_level: 'NONE',
+    licence: '',
     additional_metadata: '{}',
     tags: '',
     raw_dataset_ids: [],
@@ -70,6 +75,7 @@ function datasetDetailToForm(detail: AdminDatasetDetail): DatasetFormState {
     temporal_coverage_end_date: detail.temporal_coverage_end_date ?? '',
     temporal_resolution: detail.temporal_resolution ?? '',
     access_level: detail.access_level ?? 'NONE',
+    licence: detail.licence ?? '',
     additional_metadata: JSON.stringify(detail.additional_metadata ?? {}, null, 2),
     tags: (detail.tags ?? []).join(', '),
     raw_dataset_ids: detail.raw_dataset_ids ?? [],
@@ -171,6 +177,15 @@ export default function DatasetAdminManager({
   const [importPreview, setImportPreview] = useState<AdminDatasetPackagePreview | null>(null);
   const [importingPackage, setImportingPackage] = useState(false);
   const [importReplaceExisting, setImportReplaceExisting] = useState(false);
+  // What changed, required when replacing; saved as a draft changelog entry (DIO-53).
+  const [importChangelog, setImportChangelog] = useState<ChangelogDraft>(emptyChangelogDraft());
+  // The dataset the changelog form was filled in for; another dataset starts it fresh.
+  const [importChangelogFor, setImportChangelogFor] = useState<string | null>(null);
+  // The last preview's suggested rows, so the next preview can drop the ones that went stale (DIO-76).
+  // A ref, so a preview always merges against the suggestions the form was last filled from.
+  const importSuggestedRowsRef = useRef<ChangeRow[]>([]);
+  // Counts preview requests; only the newest one's answer is used.
+  const importPreviewSeqRef = useRef(0);
   const [importReplaceConfirmed, setImportReplaceConfirmed] = useState(false);
   const [deleteVerificationCode, setDeleteVerificationCode] = useState('');
   const [deleteConfirmationDatasetId, setDeleteConfirmationDatasetId] = useState('');
@@ -471,6 +486,7 @@ export default function DatasetAdminManager({
     temporal_coverage_end_date: form.temporal_coverage_end_date || null,
     temporal_resolution: form.temporal_resolution || null,
     access_level: form.access_level || 'NONE',
+    licence: form.licence.trim() || null,
     additional_metadata: parseJsonObject(form.additional_metadata),
     tags: csvToList(form.tags),
     raw_dataset_ids: form.raw_dataset_ids,
@@ -490,6 +506,7 @@ export default function DatasetAdminManager({
       temporal_coverage_end_date: payload.temporal_coverage_end_date,
       temporal_resolution: payload.temporal_resolution,
       access_level: payload.access_level,
+      licence: payload.licence,
       additional_metadata: payload.additional_metadata,
       tags: payload.tags,
     };
@@ -541,6 +558,7 @@ export default function DatasetAdminManager({
       temporal_coverage_end_date: preview.dataset.temporal_coverage_end_date ?? '',
       temporal_resolution: preview.dataset.temporal_resolution ?? '',
       access_level: preview.dataset.access_level ?? 'NONE',
+      licence: preview.dataset.licence ?? '',
       additional_metadata: JSON.stringify(preview.dataset.additional_metadata ?? {}, null, 2),
       tags: (preview.dataset.tags ?? []).join(', '),
       raw_dataset_ids: preview.dataset.raw_dataset_ids ?? [],
@@ -694,6 +712,7 @@ export default function DatasetAdminManager({
     if (!importInfoFile || !importMetadataFile) return;
     setErrorMessage('');
     setStatusMessage('');
+    const seq = ++importPreviewSeqRef.current;
     try {
       const preview = await api.adminPreviewDatasetImport({
         infoFile: importInfoFile,
@@ -704,14 +723,33 @@ export default function DatasetAdminManager({
         bucketType: STANDARDISED_BUCKET,
         replaceExisting: importReplaceExisting,
       });
+      // A newer preview was started while this one ran: its answer wins.
+      if (seq !== importPreviewSeqRef.current) return;
       applyImportPreview(preview);
       setImportReplaceConfirmed(false);
+      if (preview.replace) {
+        const suggested = preview.replace.suggested_changes ?? [];
+        const previousSuggested = importSuggestedRowsRef.current;
+        const sameDataset = preview.replace.dataset_id === importChangelogFor;
+        // Preact runs this updater as soon as it is called, so `tracked` is set
+        // before the ref below; if it didn't, all suggestions would be tracked.
+        let tracked = suggested;
+        setImportChangelog((current) => {
+          if (!sameDataset) return { ...emptyChangelogDraft(), changes: suggested };
+          const merged = mergeSuggestedRows(current.changes, suggested, previousSuggested);
+          tracked = merged.tracked;
+          return { ...current, changes: merged.rows };
+        });
+        setImportChangelogFor(preview.replace.dataset_id);
+        importSuggestedRowsRef.current = tracked;
+      }
       setStatusMessage(
         preview.can_import
           ? 'Package preview passed validation and is ready to import.'
           : 'Package preview loaded. Review findings before importing.'
       );
     } catch (err) {
+      if (seq !== importPreviewSeqRef.current) return;
       setErrorMessage(err instanceof Error ? err.message : 'Failed to preview dataset package');
     }
   };
@@ -731,13 +769,18 @@ export default function DatasetAdminManager({
         rawDatasetOverride: rawDatasetForm,
         bucketType: STANDARDISED_BUCKET,
         replaceExisting: importReplaceExisting,
+        changelog: importReplaceExisting ? importChangelog : undefined,
       });
       setStatusMessage(
         response.replaced
           ? `Replaced dataset ${response.dataset_id} with ${response.uploaded_tables.length} table(s). ` +
-              `The previous ${response.archived_files?.length ?? 0} file(s) are archived under ${response.archive_prefix}/.`
+              `The previous ${response.archived_files?.length ?? 0} file(s) are archived under ${response.archive_prefix}/. ` +
+              'A changelog draft was saved: review and publish it under Datasets > Dataset changes.'
           : `Imported dataset ${response.dataset_id} with ${response.uploaded_tables.length} table(s).`
       );
+      setImportChangelog(emptyChangelogDraft());
+      setImportChangelogFor(null);
+      importSuggestedRowsRef.current = [];
       setSelectedDatasetId(response.dataset_id);
       setImportPreview(null);
       setImportReplaceConfirmed(false);
@@ -793,6 +836,7 @@ export default function DatasetAdminManager({
         temporal_coverage_end_date: payload.temporal_coverage_end_date,
         temporal_resolution: payload.temporal_resolution,
         access_level: payload.access_level,
+        licence: payload.licence,
         additional_metadata: payload.additional_metadata,
         tags: payload.tags,
         raw_dataset_ids: payload.raw_dataset_ids,
@@ -881,6 +925,25 @@ export default function DatasetAdminManager({
   const visibleSelectedSyncIds = visibleDocumentationStatuses
     .filter((item) => selectedSyncIds.has(item.ds_id))
     .map((item) => item.ds_id);
+  const allVisibleSyncSelected =
+    visibleDocumentationStatuses.length > 0 &&
+    visibleSelectedSyncIds.length === visibleDocumentationStatuses.length;
+
+  // Ticks (or unticks) every row currently shown, so "Show only outdated" +
+  // "Select all shown" ticks exactly the outdated list.
+  const toggleSelectAllVisibleSync = () => {
+    setSelectedSyncIds((current) => {
+      const next = new Set(current);
+      for (const item of visibleDocumentationStatuses) {
+        if (allVisibleSyncSelected) {
+          next.delete(item.ds_id);
+        } else {
+          next.add(item.ds_id);
+        }
+      }
+      return next;
+    });
+  };
 
   const handleSyncSelectedItems = async () => {
     const ids = visibleSelectedSyncIds;
@@ -1160,7 +1223,7 @@ export default function DatasetAdminManager({
         />
       </label>
 
-      <div class="grid gap-4 md:grid-cols-3">
+      <div class="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
         <label class="block">
           <span class="mb-2 block text-sm font-medium text-slate-700">Access level</span>
           <select
@@ -1172,6 +1235,16 @@ export default function DatasetAdminManager({
             <option value="VIEW">VIEW</option>
             <option value="DOWNLOAD">DOWNLOAD</option>
           </select>
+        </label>
+
+        <label class="block">
+          <span class="mb-2 block text-sm font-medium text-slate-700">Licence</span>
+          <input
+            value={form.licence}
+            onInput={(e) => updateForm('licence', (e.currentTarget as HTMLInputElement).value)}
+            placeholder="e.g. CC BY 4.0 (blank = not yet specified)"
+            class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm shadow-sm"
+          />
         </label>
 
         <label class="block">
@@ -1811,7 +1884,10 @@ export default function DatasetAdminManager({
                 importCsvFiles.length === 0 ||
                 importingPackage ||
                 (importReplaceExisting &&
-                  (!importPreview?.replace || !importReplaceConfirmed || replaceTargetChanged))
+                  (!importPreview?.replace ||
+                    !importReplaceConfirmed ||
+                    replaceTargetChanged ||
+                    !isChangelogComplete(importChangelog)))
               }
               class={`w-full rounded-xl px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto ${
                 importReplaceExisting ? 'bg-amber-700' : 'bg-emerald-700'
@@ -1865,6 +1941,27 @@ export default function DatasetAdminManager({
                   <p class="mt-2 font-medium text-red-700">
                     The Dataset ID was changed to {createForm.ds_id || '(empty)'} after this preview of{' '}
                     {importPreview.replace.dataset_id}. Preview again before replacing.
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+
+            {importPreview.replace ? (
+              <div class="rounded-2xl border border-slate-200 bg-white p-4">
+                <h4 class="font-semibold text-slate-900">What changed</h4>
+                <p class="mb-4 mt-1 text-sm text-slate-600">
+                  Required before replacing. It is saved as a draft on the Dataset changes page, where an admin publishes it
+                  to the dataset's public Version history. Rows for added and removed tables and columns, unit changes and
+                  changed allowed values are filled in from the preview; add renames and other changes yourself.
+                </p>
+                <ChangelogEntryForm
+                  value={importChangelog}
+                  onChange={setImportChangelog}
+                  restricted={importPreview.replace.access_level_kept === 'NONE'}
+                />
+                {!isChangelogComplete(importChangelog) ? (
+                  <p class="mt-3 text-sm font-medium text-amber-800">
+                    Fill in the summary, why and a table name on every row to enable Replace Dataset.
                   </p>
                 ) : null}
               </div>
@@ -2352,14 +2449,25 @@ export default function DatasetAdminManager({
             <p class="text-sm text-slate-600">
               {documentationStatuses.filter((item) => item.needs_update).length} of {documentationStatuses.length} datasets are outdated.
             </p>
-            <label class="flex items-center gap-2 text-sm text-slate-700">
-              <input
-                type="checkbox"
-                checked={showOnlyOutdated}
-                onChange={(e) => setShowOnlyOutdated((e.currentTarget as HTMLInputElement).checked)}
-              />
-              Show only outdated
-            </label>
+            <div class="flex flex-wrap items-center gap-4">
+              <label class="flex items-center gap-2 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={showOnlyOutdated}
+                  onChange={(e) => setShowOnlyOutdated((e.currentTarget as HTMLInputElement).checked)}
+                />
+                Show only outdated
+              </label>
+              <label class="flex items-center gap-2 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={allVisibleSyncSelected}
+                  disabled={visibleDocumentationStatuses.length === 0 || syncingSelectedIds}
+                  onChange={toggleSelectAllVisibleSync}
+                />
+                Select all shown
+              </label>
+            </div>
           </div>
         ) : null}
 

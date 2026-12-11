@@ -731,13 +731,17 @@ export default function DatasetAdminManager({
         const suggested = preview.replace.suggested_changes ?? [];
         const previousSuggested = importSuggestedRowsRef.current;
         const sameDataset = preview.replace.dataset_id === importChangelogFor;
-        setImportChangelog((current) =>
-          sameDataset
-            ? { ...current, changes: mergeSuggestedRows(current.changes, suggested, previousSuggested) }
-            : { ...emptyChangelogDraft(), changes: suggested }
-        );
+        // Preact runs this updater as soon as it is called, so `tracked` is set
+        // before the ref below; if it didn't, all suggestions would be tracked.
+        let tracked = suggested;
+        setImportChangelog((current) => {
+          if (!sameDataset) return { ...emptyChangelogDraft(), changes: suggested };
+          const merged = mergeSuggestedRows(current.changes, suggested, previousSuggested);
+          tracked = merged.tracked;
+          return { ...current, changes: merged.rows };
+        });
         setImportChangelogFor(preview.replace.dataset_id);
-        importSuggestedRowsRef.current = suggested;
+        importSuggestedRowsRef.current = tracked;
       }
       setStatusMessage(
         preview.can_import

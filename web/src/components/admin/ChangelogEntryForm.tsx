@@ -33,19 +33,30 @@ const sameRow = (a: ChangeRow, b: ChangeRow) =>
  * Rows still exactly as the previous preview suggested them are dropped when
  * the new preview no longer suggests them (DIO-76); rows added or edited by
  * hand stay. A suggestion the admin deleted is not added back while the new
- * preview suggests it unchanged. */
+ * preview suggests it unchanged.
+ *
+ * Returns the merged rows and `tracked`: the suggestions to pass as
+ * `previousSuggested` next time. Suggestions left out only because the form
+ * is full are not tracked, so they are never mistaken for deleted ones and
+ * come back once there is room. */
 export function mergeSuggestedRows(
   rows: ChangeRow[],
   suggested: ChangeRow[],
   previousSuggested: ChangeRow[] = []
-): ChangeRow[] {
+): { rows: ChangeRow[]; tracked: ChangeRow[] } {
   const wasSuggested = (row: ChangeRow) => previousSuggested.some((p) => sameRow(p, row));
   const kept = rows.filter((row) => !wasSuggested(row) || suggested.some((s) => sameRow(s, row)));
   const has = (s: ChangeRow) =>
     kept.some((row) => row.kind === s.kind && row.table === s.table && (row.column ?? null) === (s.column ?? null));
   const deletedByAdmin = (s: ChangeRow) => wasSuggested(s) && !rows.some((row) => sameRow(row, s));
+  const toAdd = suggested.filter((s) => !has(s) && !deletedByAdmin(s));
   // Never more rows than the server accepts.
-  return [...kept, ...suggested.filter((s) => !has(s) && !deletedByAdmin(s))].slice(0, CHANGELOG_LIMITS.rows);
+  const room = Math.max(CHANGELOG_LIMITS.rows - kept.length, 0);
+  const cut = toAdd.slice(room);
+  return {
+    rows: [...kept, ...toAdd.slice(0, room)].slice(0, CHANGELOG_LIMITS.rows),
+    tracked: suggested.filter((s) => !cut.includes(s)),
+  };
 }
 
 const input = 'block w-full rounded-xl border border-slate-300 px-3 py-2 text-sm';

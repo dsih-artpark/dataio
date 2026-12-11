@@ -6,6 +6,7 @@ import { ApiRequestError, api } from '../../lib/api';
 import { ChangelogEntryForm, emptyChangelogDraft, isChangelogComplete, mergeSuggestedRows } from './ChangelogEntryForm';
 import type {
   ChangelogDraft,
+  ChangeRow,
   AdminDatasetDetail,
   AdminDatasetPackagePreview,
   AdminDatasetSummary,
@@ -180,6 +181,8 @@ export default function DatasetAdminManager({
   const [importChangelog, setImportChangelog] = useState<ChangelogDraft>(emptyChangelogDraft());
   // The dataset the changelog form was filled in for; another dataset starts it fresh.
   const [importChangelogFor, setImportChangelogFor] = useState<string | null>(null);
+  // The last preview's suggested rows, so the next preview can drop the ones that went stale (DIO-76).
+  const [importSuggestedRows, setImportSuggestedRows] = useState<ChangeRow[]>([]);
   const [importReplaceConfirmed, setImportReplaceConfirmed] = useState(false);
   const [deleteVerificationCode, setDeleteVerificationCode] = useState('');
   const [deleteConfirmationDatasetId, setDeleteConfirmationDatasetId] = useState('');
@@ -723,10 +726,11 @@ export default function DatasetAdminManager({
         const sameDataset = preview.replace.dataset_id === importChangelogFor;
         setImportChangelog((current) =>
           sameDataset
-            ? { ...current, changes: mergeSuggestedRows(current.changes, suggested) }
+            ? { ...current, changes: mergeSuggestedRows(current.changes, suggested, importSuggestedRows) }
             : { ...emptyChangelogDraft(), changes: suggested }
         );
         setImportChangelogFor(preview.replace.dataset_id);
+        setImportSuggestedRows(suggested);
       }
       setStatusMessage(
         preview.can_import
@@ -764,6 +768,7 @@ export default function DatasetAdminManager({
       );
       setImportChangelog(emptyChangelogDraft());
       setImportChangelogFor(null);
+      setImportSuggestedRows([]);
       setSelectedDatasetId(response.dataset_id);
       setImportPreview(null);
       setImportReplaceConfirmed(false);

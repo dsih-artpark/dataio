@@ -21,12 +21,30 @@ export function isChangelogComplete(draft: ChangelogDraft): boolean {
   );
 }
 
-/** Keeps the admin's rows and adds suggested ones that aren't there yet. */
-export function mergeSuggestedRows(rows: ChangeRow[], suggested: ChangeRow[]): ChangeRow[] {
+const sameRow = (a: ChangeRow, b: ChangeRow) =>
+  a.kind === b.kind &&
+  a.table === b.table &&
+  (a.column ?? null) === (b.column ?? null) &&
+  (a.old ?? null) === (b.old ?? null) &&
+  (a.new ?? null) === (b.new ?? null) &&
+  (a.note ?? null) === (b.note ?? null);
+
+/** Keeps the admin's rows and adds suggested ones that aren't there yet.
+ * Rows still exactly as the previous preview suggested them are dropped when
+ * the new preview no longer suggests them (DIO-76); rows added or edited by
+ * hand always stay. */
+export function mergeSuggestedRows(
+  rows: ChangeRow[],
+  suggested: ChangeRow[],
+  previousSuggested: ChangeRow[] = []
+): ChangeRow[] {
+  const kept = rows.filter(
+    (row) => !previousSuggested.some((p) => sameRow(p, row)) || suggested.some((s) => sameRow(s, row))
+  );
   const has = (s: ChangeRow) =>
-    rows.some((row) => row.kind === s.kind && row.table === s.table && (row.column ?? null) === (s.column ?? null));
+    kept.some((row) => row.kind === s.kind && row.table === s.table && (row.column ?? null) === (s.column ?? null));
   // Never more rows than the server accepts.
-  return [...rows, ...suggested.filter((s) => !has(s))].slice(0, CHANGELOG_LIMITS.rows);
+  return [...kept, ...suggested.filter((s) => !has(s))].slice(0, CHANGELOG_LIMITS.rows);
 }
 
 const input = 'block w-full rounded-xl border border-slate-300 px-3 py-2 text-sm';

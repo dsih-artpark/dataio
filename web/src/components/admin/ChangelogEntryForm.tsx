@@ -32,19 +32,20 @@ const sameRow = (a: ChangeRow, b: ChangeRow) =>
 /** Keeps the admin's rows and adds suggested ones that aren't there yet.
  * Rows still exactly as the previous preview suggested them are dropped when
  * the new preview no longer suggests them (DIO-76); rows added or edited by
- * hand always stay. */
+ * hand stay. A suggestion the admin deleted is not added back while the new
+ * preview suggests it unchanged. */
 export function mergeSuggestedRows(
   rows: ChangeRow[],
   suggested: ChangeRow[],
   previousSuggested: ChangeRow[] = []
 ): ChangeRow[] {
-  const kept = rows.filter(
-    (row) => !previousSuggested.some((p) => sameRow(p, row)) || suggested.some((s) => sameRow(s, row))
-  );
+  const wasSuggested = (row: ChangeRow) => previousSuggested.some((p) => sameRow(p, row));
+  const kept = rows.filter((row) => !wasSuggested(row) || suggested.some((s) => sameRow(s, row)));
   const has = (s: ChangeRow) =>
     kept.some((row) => row.kind === s.kind && row.table === s.table && (row.column ?? null) === (s.column ?? null));
+  const deletedByAdmin = (s: ChangeRow) => wasSuggested(s) && !rows.some((row) => sameRow(row, s));
   // Never more rows than the server accepts.
-  return [...kept, ...suggested.filter((s) => !has(s))].slice(0, CHANGELOG_LIMITS.rows);
+  return [...kept, ...suggested.filter((s) => !has(s) && !deletedByAdmin(s))].slice(0, CHANGELOG_LIMITS.rows);
 }
 
 const input = 'block w-full rounded-xl border border-slate-300 px-3 py-2 text-sm';

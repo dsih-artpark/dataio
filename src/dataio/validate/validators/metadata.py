@@ -10,6 +10,8 @@ from dataio.validate.validators.rules import apply_cross_field_rules
 
 DATASET_ID_RE = re.compile(r"^[A-Z]{2}\d{4}DS\d{4}$")
 SLUG_RE = re.compile(r"^(?P<dataset_id>[a-z]{2}\d{4}ds\d{4})-[a-z0-9]+(?:-[a-z0-9]+)*$")
+# Table names: lowercase words joined by single hyphens, never underscores.
+TABLE_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 
 def validate_metadata_contract(
@@ -80,6 +82,20 @@ def validate_metadata_contract(
         )
 
     for table_name, table in manifest.datasetTables.items():
+        if TABLE_NAME_RE.match(table_name) is None:
+            result.add_finding(
+                Finding(
+                    severity="error",
+                    code="invalid_table_name",
+                    message=(
+                        f"Table name '{table_name}' must use lowercase letters and digits "
+                        "joined by single hyphens, e.g. state-wise-milk-production (no underscores)."
+                    ),
+                    path=f"datasetTables.{table_name}",
+                    table=table_name,
+                    rule_id="table_name_pattern",
+                )
+            )
         if not table.dataDictionary:
             result.add_finding(
                 Finding(

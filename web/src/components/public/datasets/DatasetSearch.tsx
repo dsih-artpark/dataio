@@ -354,7 +354,7 @@ export default function DatasetSearch() {
         <aside
           id="filters-panel"
           aria-label="Filters"
-          class={`${filtersOpen ? 'flex' : 'hidden'} lg:flex flex-[1_1_280px] lg:max-w-[320px] min-w-0 bg-white border border-gray-200 rounded-[14px] p-5 flex-col gap-[22px]`}
+          class={`${filtersOpen ? 'flex' : 'hidden'} lg:flex flex-[1_1_280px] lg:max-w-[320px] min-w-0 bg-white border border-gray-200 rounded-[14px] p-5 flex-col gap-[22px] lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto lg:overscroll-contain lg:[&>*]:shrink-0`}
         >
           <div class="flex justify-between items-center">
             <h2 class="m-0 text-base font-bold">Filters</h2>
@@ -492,7 +492,7 @@ export default function DatasetSearch() {
               onInput={(event) => setSourceQuery((event.target as HTMLInputElement).value)}
               class={input}
             />
-            <div class={showAllSources ? 'max-h-80 overflow-y-auto flex flex-col gap-2.5 pr-1' : 'flex flex-col gap-2.5'}>
+            <div class={showAllSources ? 'max-h-80 overflow-y-auto lg:max-h-none lg:overflow-visible flex flex-col gap-2.5 pr-1' : 'flex flex-col gap-2.5'}>
               {visibleOwners.map((owner) => (
                 <label key={owner.id} class="flex items-start gap-2.5 text-[15px] text-gray-900 cursor-pointer">
                   <input

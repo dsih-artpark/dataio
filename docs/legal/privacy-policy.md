@@ -74,7 +74,7 @@ Under the DPDP Act you can:
 - **ask us to delete it**, unless we must keep it by law, or to keep a record of access to restricted data;
 - **withdraw your consent**, for example to the visitor cookie or to being contacted about dataset updates. This doesn't affect what we did before you withdrew;
 - **nominate** someone to act for you if you die or can't act yourself;
-- **complain** to our Grievance Officer, and then to the Data Protection Board of India.
+- **complain** to us, and then to the Data Protection Board of India.
 
 To use these rights, email **onehealth@artpark.in**. We reply within 30 days.
 

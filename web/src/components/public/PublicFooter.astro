@@ -1,7 +1,7 @@
 ---
-// Public site footer: closing line + call to action, link columns, the
-// ARTPARK credit and the code vs. data licence line.
-import { CONTACT_EMAIL } from '../../lib/site';
+// Public site footer: ARTPARK logo with social links, link columns (platform,
+// developers, support) and contact details, then the code vs. data licence line.
+import { CONTACT_EMAIL, LEGAL_PAGES_PUBLISHED } from '../../lib/site';
 
 const year = new Date().getFullYear();
 
@@ -31,69 +31,150 @@ const columns: { heading: string; links: FooterLink[] }[] = [
     ],
   },
 ];
+
+// The legal pages are left out of the site until their drafts are approved, so
+// the Support column only appears once both pages exist.
+if (LEGAL_PAGES_PUBLISHED) {
+  columns.push({
+    heading: 'Support',
+    links: [
+      { label: 'Terms of Use', href: '/terms' },
+      { label: 'Privacy Policy', href: '/privacy' },
+    ],
+  });
+}
+
+const socials: { label: string; href: string; icon: string; stroke?: boolean }[] = [
+  {
+    label: 'ARTPARK website',
+    href: 'https://www.artpark.in/',
+    stroke: true,
+    icon: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+  },
+  {
+    label: 'ARTPARK on X',
+    href: 'https://twitter.com/artparkindia',
+    icon: '<path d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z"/>',
+  },
+  {
+    label: 'ARTPARK on Instagram',
+    href: 'https://www.instagram.com/artpark_india/',
+    stroke: true,
+    icon: '<rect x="2" y="2" width="20" height="20" rx="5" ry="5"/><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"/><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"/>',
+  },
+  {
+    label: 'ARTPARK on LinkedIn',
+    href: 'https://www.linkedin.com/company/artpark-in/',
+    icon: '<path d="M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.046c.477-.9 1.637-1.85 3.37-1.85 3.601 0 4.267 2.37 4.267 5.455v6.286zM5.337 7.433c-1.144 0-2.063-.926-2.063-2.065 0-1.138.92-2.063 2.063-2.063 1.14 0 2.064.925 2.064 2.063 0 1.139-.925 2.065-2.064 2.065zm1.782 13.019H3.555V9h3.564v11.452zM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0 23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0 22.222 0h.003z"/>',
+  },
+  {
+    label: 'ARTPARK on YouTube',
+    href: 'https://www.youtube.com/channel/UCW_92hCpIIoiYsR5NYebEag',
+    icon: '<path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/>',
+  },
+];
+
+// Small grow on hover or keyboard focus, skipped for visitors who ask for less motion.
+const grow =
+  'origin-left motion-safe:transition-transform motion-safe:duration-300 motion-safe:hover:scale-[1.04] motion-safe:focus-visible:scale-[1.04]';
+const linkClass = `inline-block w-fit ${grow} text-primary-50 hover:text-white hover:underline underline-offset-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-white rounded-sm`;
 ---
 
-<footer class="bg-primary-600 text-white pt-16 sm:pt-[72px]">
+<footer class="bg-primary-600 text-white pt-14 sm:pt-16">
   <div class="max-w-page mx-auto px-4 sm:px-6 flex flex-col gap-10">
-    <div class="flex flex-wrap items-end justify-between gap-6">
-      <p class="m-0 max-w-[720px] text-3xl sm:text-[40px] leading-tight font-bold">
-        Better public data, shared openly, for decisions that reach people.
-      </p>
-      <a
-        href="/datasets"
-        class="inline-flex items-center min-h-[44px] px-6 rounded-full bg-white text-primary-900 font-bold text-[15px] hover:bg-primary-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-primary-600"
-      >
-        Explore datasets
-      </a>
-    </div>
+    <div class="flex flex-wrap gap-x-12 gap-y-10 lg:justify-between">
+      <!-- Logo and social links -->
+      <div class="flex-[1_1_100%] sm:flex-[0_1_auto] flex flex-col gap-6">
+        <a
+          href="https://www.artpark.in/"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="self-start rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        >
+          <img
+            src="/artpark_logo.svg"
+            alt="ARTPARK, AI & Robotics Technology Park, I-Hub @ IISc"
+            class="h-12 w-auto max-w-full brightness-0 invert"
+            width="218"
+            height="48"
+            loading="lazy"
+          />
+        </a>
+        <ul aria-label="Follow ARTPARK" class="m-0 p-0 list-none flex flex-wrap gap-2">
+          {
+            socials.map((social) => (
+              <li>
+                <a
+                  href={social.href}
+                  aria-label={social.label}
+                  title={social.label}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class={`inline-flex size-11 items-center justify-center rounded-full border border-white/30 text-white transition-colors motion-safe:transition motion-safe:duration-300 motion-safe:hover:scale-110 motion-safe:focus-visible:scale-110 hover:bg-white/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-white`}
+                >
+                  <svg
+                    aria-hidden="true"
+                    width="20"
+                    height="20"
+                    viewBox="0 0 24 24"
+                    fill={social.stroke ? 'none' : 'currentColor'}
+                    stroke={social.stroke ? 'currentColor' : undefined}
+                    stroke-width={social.stroke ? 2 : undefined}
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    set:html={social.icon}
+                  />
+                </a>
+              </li>
+            ))
+          }
+        </ul>
+      </div>
 
-    <div class="flex flex-wrap gap-x-12 gap-y-8 text-[15px]">
+      <!-- Link columns -->
       {
         columns.map((column) => (
-          <div class="flex-[1_1_160px] flex flex-col gap-2.5">
-            <h2 class="m-0 text-[15px] font-bold">{column.heading}</h2>
+          <nav aria-label={column.heading} class="flex-[0_1_auto] flex flex-col gap-3 text-[15px]">
+            <h2 class="m-0 text-base font-bold">{column.heading}</h2>
             {column.links.map((link) => (
               <a
                 href={link.href}
-                class="text-primary-50 hover:text-white hover:underline"
+                class={linkClass}
                 {...(link.external ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
               >
                 {link.label}
               </a>
             ))}
-          </div>
+          </nav>
         ))
       }
-      <div id="contact" class="flex-[1_1_220px] flex flex-col gap-2.5">
-        <h2 class="m-0 text-[15px] font-bold">ARTPARK</h2>
-        <span class="text-primary-50">AI &amp; Robotics Technology Park, IISc Bengaluru</span>
-        <a href={`mailto:${CONTACT_EMAIL}`} class="text-primary-50 hover:text-white hover:underline">
+
+      <!-- Contact -->
+      <div id="contact" class="flex-[0_1_auto] flex flex-col gap-3 text-[15px] scroll-mt-4">
+        <h2 class="m-0 text-base font-bold">Contact us</h2>
+        <a href={`mailto:${CONTACT_EMAIL}`} class={`${linkClass} flex items-center gap-3`}>
+          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0">
+            <rect x="2" y="4" width="20" height="16" rx="2"></rect><path d="m22 7-10 6L2 7"></path>
+          </svg>
           {CONTACT_EMAIL}
         </a>
+        <p class="m-0 flex items-start gap-3 text-primary-50 leading-relaxed">
+          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 mt-0.5">
+            <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"></path><circle cx="12" cy="10" r="3"></circle>
+          </svg>
+          <span>
+            Indian Institute of Science<br />
+            Ground Floor, Entrepreneurship Building<br />
+            Bengaluru 560012
+          </span>
+        </p>
       </div>
     </div>
 
-    <div class="flex flex-wrap items-center gap-x-6 gap-y-4 p-6 rounded-[14px] bg-white">
-      <img
-        src="/artpark_logo.svg"
-        alt="ARTPARK, AI & Robotics Technology Park, I-Hub @ IISc"
-        class="h-14 w-auto max-w-full"
-        width="254"
-        height="56"
-      />
-      <p class="m-0 flex-[1_1_260px] text-base leading-normal text-primary-900">
-        <strong>Built at ARTPARK, IISc Bengaluru.</strong>
-      </p>
-    </div>
-
-    <div class="flex flex-wrap justify-between gap-3 pt-5 pb-8 border-t border-primary-400 text-[13px] text-primary-50">
+    <div class="flex flex-wrap justify-between gap-3 pt-5 pb-24 lg:pb-8 border-t border-primary-400 text-[13px] text-primary-50">
       <span>
         &copy; {year} ARTPARK. Platform code licensed under AGPL-3.0. Each dataset shows its own source and data
         licence.
-      </span>
-      <span class="flex gap-5">
-        <a href="/terms" class="text-primary-50 hover:text-white hover:underline">Terms of Use</a>
-        <a href="/privacy" class="text-primary-50 hover:text-white hover:underline">Privacy Policy</a>
       </span>
     </div>
   </div>

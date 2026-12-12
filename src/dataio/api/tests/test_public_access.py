@@ -13,6 +13,7 @@ import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
+from threading import Barrier, BrokenBarrierError
 
 import pytest
 import yaml
@@ -33,6 +34,7 @@ from dataio.api.auth import security
 from dataio.api.database.enums import AccessLevel, ResourceType, SpatialResolution, TemporalResolution
 from dataio.api.database.models import (
     AccessRequest,
+    AuthRateLimit,
     Collection,
     DataOwner,
     Dataset,
@@ -199,11 +201,13 @@ def db(session_factory, monkeypatch):
     monkeypatch.setattr(filestore_module, "FilestoreService", FakeFilestore)
     monkeypatch.setattr(email_module, "EmailService", FakeEmail)
     monkeypatch.setattr(security, "enforce_ip_rate_limit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(security, "DBSession", session_factory)  # per-address limits
     FakeEmail.sent = []
     session = session_factory()
     session.query(AccessRequest).delete()
     session.query(DatasetDownload).delete()
     session.query(OTPToken).delete()
+    session.query(AuthRateLimit).delete()
     session.query(UserPermission).delete()
     session.query(User).filter(User.email.notin_(["admin@example.org", "known@example.org"])).delete()
     session.commit()
@@ -469,6 +473,90 @@ def test_code_stops_working_after_too_many_wrong_tries(db):
     assert _downloads(db) == 0
 
 
+def _spend_codes(factory) -> None:
+    """Mark every code as used, which is what ends the one-minute cooldown."""
+    session = factory()
+    session.query(OTPToken).update({"used_at": datetime.now(timezone.utc)})
+    session.commit()
+    session.close()
+
+
+@requires_postgres
+def test_one_mailbox_gets_a_limited_number_of_codes(db):
+    service = PublicAccessService()
+    spellings = ["asha@gmail.com", "a.sha@gmail.com", "asha+1@gmail.com", "as.ha+2@googlemail.com", "Asha@gmail.com"]
+    assert len(spellings) == access_module.DOWNLOAD_CODES_PER_EMAIL_PER_HOUR
+    for email in spellings:
+        service.send_download_code("EP0001DS0001", email, accept_terms=True)
+        _spend_codes(db)
+    with pytest.raises(HTTPException) as error:
+        service.send_download_code("EP0001DS0001", "asha@gmail.com", accept_terms=True)
+    assert error.value.status_code == 429
+    assert len(FakeEmail.sent) == len(spellings)
+
+
+@requires_postgres
+def test_codes_sent_in_a_day_are_capped_for_the_whole_site(db, monkeypatch):
+    monkeypatch.setattr(access_module, "DOWNLOAD_CODES_PER_DAY_TOTAL", 2)
+    service = PublicAccessService()
+    for email in ("asha@example.org", "ravi@example.org"):
+        service.send_download_code("EP0001DS0001", email, accept_terms=True)
+    with pytest.raises(HTTPException) as error:
+        service.send_download_code("EP0001DS0001", "meera@example.org", accept_terms=True)
+    assert error.value.status_code == 429
+    assert len(FakeEmail.sent) == 2
+
+
+@requires_postgres
+def test_guesses_for_one_address_are_limited_across_codes(db):
+    service = PublicAccessService()
+    guess = dict(email="asha@example.org", accept_terms=True, code="000000x")
+    for _ in range(access_module.DOWNLOAD_GUESSES_PER_EMAIL_PER_HOUR):
+        with pytest.raises(HTTPException) as error:
+            service.get_open_download_urls("EP0001DS0001", **guess)
+        assert error.value.status_code == 400
+    with pytest.raises(HTTPException) as error:
+        service.get_open_download_urls("EP0001DS0001", **guess)
+    assert error.value.status_code == 429
+
+
+@requires_postgres
+def test_guesses_sent_at_the_same_time_are_all_counted(db, monkeypatch):
+    code = _code()
+    wrong = "1" * len(code) if code != "1" * len(code) else "2" * len(code)
+    # Hold each guess between reading the counter and saving it, so that
+    # unlocked guesses all read the same value. Locked ones queue up instead,
+    # and the barrier gives up.
+    together = Barrier(otp_module.OTP_MAX_ATTEMPTS)
+    real_hash = otp_module.hash_otp_code
+
+    def held_hash(*args):
+        try:
+            together.wait(timeout=1)
+        except BrokenBarrierError:
+            pass
+        return real_hash(*args)
+
+    monkeypatch.setattr(otp_module, "hash_otp_code", held_hash)
+    with ThreadPoolExecutor(max_workers=otp_module.OTP_MAX_ATTEMPTS) as pool:
+        guesses = range(otp_module.OTP_MAX_ATTEMPTS)
+        assert not any(pool.map(lambda _: otp_module.verify_otp("asha@example.org", wrong, "download"), guesses))
+    session = db()
+    assert session.query(OTPToken.attempts).scalar() == otp_module.OTP_MAX_ATTEMPTS
+    session.close()
+    assert not otp_module.verify_otp("asha@example.org", code, "download")
+
+
+@requires_postgres
+def test_failed_email_leaves_no_code_behind(db, monkeypatch):
+    monkeypatch.setattr(FakeEmail, "send_email", lambda self, **kwargs: False)
+    with pytest.raises(HTTPException):
+        PublicAccessService().send_download_code("EP0001DS0001", "asha@example.org", accept_terms=True)
+    session = db()
+    assert session.query(OTPToken).filter(OTPToken.used_at.is_(None)).count() == 0
+    session.close()
+
+
 @requires_postgres
 def test_download_code_refusals(db):
     service = PublicAccessService()
@@ -519,6 +607,7 @@ def test_download_code_route(db, downloads_on):
     response = client.post(url, json={"email": "asha@example.org", "accept_terms": True})
     assert response.status_code == 200
     assert response.json()["sent"] is True
+    assert response.json()["code_length"] == otp_module.OTP_LENGTH
     assert [mail["to"] for mail in FakeEmail.sent] == ["asha@example.org"]
 
 @requires_postgres

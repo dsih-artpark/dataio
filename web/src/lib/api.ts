@@ -601,7 +601,10 @@ class ApiClient {
   }
 
   /** Email a code that confirms the visitor's address before their first signed-out download. */
-  async sendDownloadCode(datasetId: string, email: string): Promise<{ sent: boolean; expires_in_minutes: number }> {
+  async sendDownloadCode(
+    datasetId: string,
+    email: string,
+  ): Promise<{ sent: boolean; expires_in_minutes: number; code_length: number }> {
     return this.request(
       `/public/datasets/${encodeURIComponent(datasetId)}/download-code`,
       { method: 'POST', body: JSON.stringify({ email, accept_terms: true }) },

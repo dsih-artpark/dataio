@@ -31,7 +31,6 @@ function SignInToDownload(): VNode {
 }
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-const CODE = /^\d{6}$/;
 
 interface DownloadTarget {
   ds_id: string;
@@ -52,13 +51,13 @@ export function useDatasetDownload(dataset: DownloadTarget | null) {
   const [asking, setAsking] = useState(false);
   const returnFocus = useRef<HTMLElement | null>(null);
 
-  const run = async (mode: 'open' | 'signed-in', proof?: OpenDownloadProof) => {
+  const run = async (mode: 'open' | 'signed-in', proof?: OpenDownloadProof, onLinks?: () => void) => {
     if (!dataset) return false;
     setDownloading(true);
     setError(null);
     setSignInNeeded(false);
     try {
-      await downloadDatasetZip(dataset.ds_id, dataset.title, mode, dataset.readme_md, proof);
+      await downloadDatasetZip(dataset.ds_id, dataset.title, mode, dataset.readme_md, proof, onLinks);
       return true;
     } catch (err) {
       if (err instanceof ConsentRequiredError) {
@@ -95,7 +94,14 @@ export function useDatasetDownload(dataset: DownloadTarget | null) {
       error={error}
       onCancel={close}
       onSubmit={async (proof) => {
-        if (await run('open', proof)) close();
+        // Once the links are issued the code is spent and the cookie is set, so
+        // close even if preparing the file then fails: the next click retries
+        // with the cookie, and the error shows beside the button.
+        let codeSpent = false;
+        const done = await run('open', proof, () => {
+          codeSpent = true;
+        });
+        if (done || codeSpent) close();
       }}
     />
   ) : null;
@@ -120,6 +126,7 @@ function ConsentDialog({ dataset, busy, error, onCancel, onSubmit }: ConsentDial
   // Step 2: the code was sent to `sentTo`; the visitor types it in.
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [code, setCode] = useState('');
+  const [codeLength, setCodeLength] = useState(6);
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   // The download error from the hook belongs to the last code tried; hide it
@@ -159,10 +166,11 @@ function ConsentDialog({ dataset, busy, error, onCancel, onSubmit }: ConsentDial
     setNotice(null);
     setHideError(true);
     try {
-      await api.sendDownloadCode(dataset.ds_id, address);
+      const { code_length, expires_in_minutes } = await api.sendDownloadCode(dataset.ds_id, address);
       setSentTo(address);
       setCode('');
-      setNotice(`We’ve sent a 6-digit code to ${address}. It expires in 10 minutes.`);
+      setCodeLength(code_length);
+      setNotice(`We’ve sent a ${code_length}-digit code to ${address}. It expires in ${expires_in_minutes} minutes.`);
     } catch (err) {
       setProblem(err instanceof Error ? err.message : 'We couldn’t send the code. Please try again.');
     } finally {
@@ -173,7 +181,7 @@ function ConsentDialog({ dataset, busy, error, onCancel, onSubmit }: ConsentDial
   const submit = (event: Event) => {
     event.preventDefault();
     if (sentTo) {
-      if (!CODE.test(code.trim())) return setProblem('Enter the 6-digit code from the email.');
+      if (code.trim().length !== codeLength) return setProblem(`Enter the ${codeLength}-digit code from the email.`);
       setProblem(null);
       setHideError(false);
       return onSubmit({ email: sentTo, code: code.trim() });
@@ -241,7 +249,7 @@ function ConsentDialog({ dataset, busy, error, onCancel, onSubmit }: ConsentDial
                   autoComplete="one-time-code"
                   pattern="[0-9]*"
                   required
-                  maxLength={6}
+                  maxLength={codeLength}
                   value={code}
                   onInput={(e) => setCode((e.target as HTMLInputElement).value.replace(/\D/g, ''))}
                   class="w-full min-h-[44px] px-2.5 py-2 rounded-lg border border-gray-300 text-[18px] tracking-[0.3em] font-normal text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-primary-500"

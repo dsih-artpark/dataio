@@ -1,4 +1,4 @@
--- Migration 033: Allow email codes for signed-out downloads
+-- Migration 034: Allow email codes for signed-out downloads
 -- A visitor who downloads an Open dataset without an account now confirms
 -- their email with a code (public_access_service send_download_code), stored
 -- with purpose 'download'. 025's otp_tokens_purpose_check only allows a fixed
@@ -14,6 +14,6 @@ ALTER TABLE otp_tokens ADD CONSTRAINT otp_tokens_purpose_check
         OR purpose LIKE 'dataset!_deletion:_%' ESCAPE '!'
     );
 
-SELECT add_migration(33, '033_otp_download_purpose');
+SELECT add_migration(34, '034_otp_download_purpose');
 
 COMMIT;

@@ -69,7 +69,8 @@ export function datasetFileStem(dsId: string, title: string): string {
 
 /**
  * open: Open download dataset, no sign-in (README from the public page);
- *   `proof` is set when the visitor has just filled in the pop-up.
+ *   `proof` is set when the visitor has just filled in the pop-up. `onLinks`
+ *   runs once the server has issued the links, which also spends the code.
  * signed-in: a dataset the user may download (README and manifest come with the links).
  */
 export async function downloadDatasetZip(
@@ -78,6 +79,7 @@ export async function downloadDatasetZip(
   mode: 'open' | 'signed-in',
   readmeMd?: string | null,
   proof?: OpenDownloadProof,
+  onLinks?: () => void,
 ): Promise<void> {
   let tables: { table_name: string; download_url: string }[];
   let manifest: Record<string, unknown> | null = null;
@@ -88,6 +90,7 @@ export async function downloadDatasetZip(
     manifest = data.manifest_json;
   } else {
     tables = await openDownloadTables(dsId, proof);
+    onLinks?.();
   }
   const data = { tables };
   if (!data.tables.length) {

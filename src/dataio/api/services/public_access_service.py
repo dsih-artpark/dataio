@@ -26,14 +26,19 @@ from typing import Optional
 from fastapi import HTTPException
 from sqlalchemy import func
 
+from dataio.api.auth.security import enforce_rate_limit
 from dataio.api.database.config import Session as DBSession
 from dataio.api.database.enums import AccessLevel, ResourceType
-from dataio.api.database.models import AccessRequest, Dataset, DatasetDownload, User, UserPermission
+from dataio.api.database.models import AccessRequest, Dataset, DatasetDownload, OTPToken, User, UserPermission
 from dataio.api.models import VersionType
 from dataio.api.services.base_service import BaseService
 
 ACCESS_REQUEST_NOTIFY_EMAIL = os.getenv("ACCESS_REQUEST_NOTIFY_EMAIL", "onehealth@artpark.in")
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
+# Limits on download codes, on top of the route's per-IP limit.
+DOWNLOAD_CODES_PER_EMAIL_PER_HOUR = int(os.getenv("PUBLIC_DOWNLOAD_CODES_PER_EMAIL_PER_HOUR", "5"))
+DOWNLOAD_CODES_PER_DAY_TOTAL = int(os.getenv("PUBLIC_DOWNLOAD_CODES_PER_DAY_TOTAL", "500"))
+DOWNLOAD_GUESSES_PER_EMAIL_PER_HOUR = 10  # above OTP_MAX_ATTEMPTS, which limits one code
 
 ORGANISATION_TYPES = (
     "NGO / non-profit",
@@ -165,6 +170,15 @@ def _synthetic_preview(dataset: Dataset) -> Optional[dict]:
     return None
 
 
+def _mailbox(email: str) -> str:
+    """One rate-limit key per inbox: +tags and Gmail's dots reach the same one."""
+    local, _, domain = email.partition("@")
+    local = local.split("+")[0]
+    if domain in ("gmail.com", "googlemail.com"):
+        local, domain = local.replace(".", ""), "gmail.com"
+    return f"email:{local}@{domain}"
+
+
 def _parse_uuid(value: Optional[str]) -> Optional[uuid.UUID]:
     try:
         return uuid.UUID(str(value)) if value else None
@@ -191,9 +205,10 @@ class PublicAccessService(BaseService):
         """Email a code that confirms the visitor owns the address (first signed-out download).
 
         Only for Open download datasets (403 otherwise) and only once the terms
-        are accepted (400). The same address can ask again after a minute
-        (429); the route also limits codes per IP, so the form can't be used
-        to send our email to strangers. The email carries only the code.
+        are accepted (400). The same address can ask again after a minute, up
+        to a limit per hour, and the site has a daily total (429); the route
+        also limits codes per IP, so the form can't be used to flood strangers
+        with our email. The email carries only the code.
         """
         from dataio.api.auth import otp as otp_module
         from dataio.api.services.email_service import EmailService
@@ -212,8 +227,24 @@ class PublicAccessService(BaseService):
             session.close()
 
         email = email.strip().lower()
+        enforce_rate_limit(
+            "public:download_code_email",
+            _mailbox(email),
+            DOWNLOAD_CODES_PER_EMAIL_PER_HOUR,
+            window_seconds=3600,
+            block_seconds=3600,
+            fail_closed=True,
+        )
+        enforce_rate_limit(
+            "public:download_code_total",
+            "all",
+            DOWNLOAD_CODES_PER_DAY_TOTAL,
+            window_seconds=86400,
+            block_seconds=3600,
+            fail_closed=True,
+        )
         try:
-            code, _ = otp_module.create_otp(email, purpose="download")
+            code, token = otp_module.create_otp(email, purpose="download")
         except ValueError as error:
             raise HTTPException(status_code=429, detail=str(error))
 
@@ -234,8 +265,18 @@ class PublicAccessService(BaseService):
             text_body=text,
         ):
             self.logger.error("Failed to send a download code email")
+            self._discard_code(token.id)
             raise HTTPException(status_code=502, detail="We couldn't send the code. Please try again.")
-        return {"sent": True, "expires_in_minutes": minutes}
+        return {"sent": True, "expires_in_minutes": minutes, "code_length": otp_module.OTP_LENGTH}
+
+    def _discard_code(self, token_id) -> None:
+        """Spend a code that never reached the visitor, so they can retry at once."""
+        session = DBSession()
+        try:
+            session.query(OTPToken).filter(OTPToken.id == token_id).update({"used_at": datetime.now(timezone.utc)})
+            session.commit()
+        finally:
+            session.close()
 
     def _resolve_visitor(
         self,
@@ -261,6 +302,14 @@ class PublicAccessService(BaseService):
             email = email.strip().lower()
             if not code or not code.strip():
                 raise HTTPException(status_code=400, detail=DOWNLOAD_CODE_NEEDED)
+            enforce_rate_limit(
+                "public:download_guess",
+                _mailbox(email),
+                DOWNLOAD_GUESSES_PER_EMAIL_PER_HOUR,
+                window_seconds=3600,
+                block_seconds=3600,
+                fail_closed=True,
+            )
             if not otp_module.verify_otp(email, code.strip(), purpose="download"):
                 raise HTTPException(status_code=400, detail=DOWNLOAD_CODE_WRONG)
             return email, parsed_id or uuid.uuid4(), datetime.now(timezone.utc)

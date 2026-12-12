@@ -1,4 +1,4 @@
--- Rollback Migration 033: back to 025's OTP purposes (no 'download').
+-- Rollback Migration 034: back to 025's OTP purposes (no 'download').
 -- Only roll this back together with the app code: any version that asks
 -- signed-out visitors for an email code stores 'download' codes, which the
 -- narrower constraint rejects, so sending a code would fail with a server error.
@@ -7,7 +7,7 @@
 
 BEGIN;
 
-DELETE FROM db_migration_history WHERE migration_number = 33;
+DELETE FROM db_migration_history WHERE migration_number = 34;
 
 DELETE FROM otp_tokens WHERE purpose = 'download';
 

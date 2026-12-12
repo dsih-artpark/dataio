@@ -40,8 +40,8 @@ AIProvider = Literal["bedrock", "openrouter"]
 CHAT_PROVIDER = os.getenv("CHAT_PROVIDER", "bedrock").lower()
 MAX_TOOL_ITERATIONS = int(os.getenv("CHAT_MAX_TOOL_ITERATIONS", "10"))
 # Shown instead of the raw exception, which can carry provider or internal details.
-CHAT_ERROR_MESSAGE = "The assistant couldn’t answer just now. Please try again in a moment."
-TOO_MANY_STEPS_MESSAGE = "That needed more lookups than the assistant allows for one question. Try asking about one dataset or topic at a time."
+CHAT_ERROR_MESSAGE = "Mitra couldn’t answer just now. Please try again in a moment."
+TOO_MANY_STEPS_MESSAGE = "That needed more lookups than Mitra allows for one question. Try asking about one dataset or topic at a time."
 
 # Bedrock configuration
 BEDROCK_REGION = os.getenv("AWS_BEDROCK_REGION", "us-east-1")
@@ -54,7 +54,7 @@ OPENROUTER_BASE_URL = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/ap
 OPENROUTER_MODEL_ID = os.getenv("OPENROUTER_MODEL_ID", "anthropic/claude-sonnet-5")
 
 # System prompt for the chat assistant
-SYSTEM_PROMPT = """You are a helpful data assistant for the DataIO platform. Your role is to help users discover, understand, and work with datasets.
+SYSTEM_PROMPT = """You are Mitra, a helpful data assistant for the DataIO platform. Your role is to help users discover, understand, and work with datasets.
 
 You have access to tools that let you:
 - Search for datasets by keywords, categories, tags, or data owners

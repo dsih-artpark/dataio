@@ -1074,7 +1074,7 @@ async def public_chat_stream(body: PublicChatRequest, request: Request):
             raise
         raise HTTPException(
             status_code=429,
-            detail="You’ve reached today’s limit for the assistant. Please try again tomorrow, or sign in.",
+            detail="You’ve reached today’s limit for Mitra. Please try again tomorrow, or sign in.",
         ) from exc
     try:
         enforce_rate_limit(
@@ -1090,7 +1090,7 @@ async def public_chat_stream(body: PublicChatRequest, request: Request):
             raise
         raise HTTPException(
             status_code=429,
-            detail="The assistant has had a lot of questions today. Please try again tomorrow, or sign in.",
+            detail="Mitra has had a lot of questions today. Please try again tomorrow, or sign in.",
         ) from exc
     chat_service = ChatService()
 
@@ -1105,7 +1105,7 @@ async def public_chat_stream(body: PublicChatRequest, request: Request):
                 yield f"data: {json.dumps(event)}\n\n"
         except Exception:
             logger.exception("Error in public chat stream")
-            yield f"data: {json.dumps({'type': 'error', 'message': 'The assistant is unavailable right now.'})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'message': 'Mitra is unavailable right now.'})}\n\n"
 
     return StreamingResponse(
         generate(),

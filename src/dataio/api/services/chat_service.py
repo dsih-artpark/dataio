@@ -41,7 +41,7 @@ CHAT_PROVIDER = os.getenv("CHAT_PROVIDER", "bedrock").lower()
 MAX_TOOL_ITERATIONS = int(os.getenv("CHAT_MAX_TOOL_ITERATIONS", "10"))
 # Shown instead of the raw exception, which can carry provider or internal details.
 CHAT_ERROR_MESSAGE = "Mitra couldn’t answer just now. Please try again in a moment."
-TOO_MANY_STEPS_MESSAGE = "That needed more lookups than the assistant allows for one question. Try asking about one dataset or topic at a time."
+TOO_MANY_STEPS_MESSAGE = "That needed more lookups than Mitra allows for one question. Try asking about one dataset or topic at a time."
 
 # Bedrock configuration
 BEDROCK_REGION = os.getenv("AWS_BEDROCK_REGION", "us-east-1")

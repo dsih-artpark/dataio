@@ -354,7 +354,7 @@ export default function DatasetSearch() {
         <aside
           id="filters-panel"
           aria-label="Filters"
-          class={`${filtersOpen ? 'flex' : 'hidden'} lg:flex flex-[1_1_280px] lg:max-w-[320px] min-w-0 bg-white border border-gray-200 rounded-[14px] p-5 flex-col gap-[22px] lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto lg:overscroll-contain lg:[&>*]:shrink-0`}
+          class={`${filtersOpen ? 'flex' : 'hidden'} lg:flex flex-[1_1_280px] lg:max-w-[320px] min-w-0 bg-white border border-gray-200 rounded-[14px] p-5 flex-col gap-[22px] lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto lg:[&>*]:shrink-0`}
         >
           <div class="flex justify-between items-center">
             <h2 class="m-0 text-base font-bold">Filters</h2>

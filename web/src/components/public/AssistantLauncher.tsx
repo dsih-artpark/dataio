@@ -98,7 +98,7 @@ export default function AssistantLauncher() {
         aria-label={open ? 'Close Mitra' : 'Ask Mitra, the data assistant'}
         aria-expanded={open}
         onClick={() => (open ? close() : setOpen(true))}
-        class="fixed z-[31] right-4 bottom-4 sm:right-6 sm:bottom-6 flex items-center justify-center gap-2.5 min-h-[56px] min-w-[56px] p-1 sm:pr-5 rounded-full border-2 border-white bg-primary-600 text-white text-[15px] font-semibold shadow-[0_6px_18px_rgba(17,24,39,0.3)] hover:bg-primary-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2"
+        class="fixed z-[31] right-4 bottom-4 sm:right-6 sm:bottom-6 flex items-center justify-center gap-2.5 min-h-[56px] min-w-[56px] p-1 sm:pr-5 rounded-full border-2 border-white bg-primary-600 text-white text-[15px] font-semibold shadow-[0_6px_18px_rgba(17,24,39,0.3)] hover:bg-primary-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-primary-950"
       >
         <AgentAvatar />
         <span class="hidden sm:inline">{open ? 'Close Mitra' : 'Ask Mitra'}</span>

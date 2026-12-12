@@ -60,9 +60,9 @@ def create_otp(
     Args:
         email: The email address to associate with the OTP
         purpose: The purpose of the OTP: 'login', 'registration',
-            'account_deletion', 'verify_email', 'invite', or
+            'account_deletion', 'verify_email', 'invite', 'download', or
             'dataset_deletion:<dataset id>'. The database only accepts
-            these (otp_tokens_purpose_check, migrations 010 and 025); a new
+            these (otp_tokens_purpose_check, migrations 010, 025 and 034); a new
             purpose needs a migration, or the insert fails.
         expires_minutes: How long the OTP is valid
 
@@ -153,7 +153,8 @@ def verify_otp(
     """
     session = DBSession()
     try:
-        # Find the most recent unused OTP for this email/purpose
+        # Find the most recent unused OTP for this email/purpose. The row stays
+        # locked until commit, so guesses sent at the same time are each counted.
         otp_token = (
             session.query(OTPToken)
             .filter(
@@ -163,6 +164,7 @@ def verify_otp(
                 OTPToken.expires_at > datetime.now(timezone.utc),
             )
             .order_by(OTPToken.created_at.desc())
+            .with_for_update()
             .first()
         )
 

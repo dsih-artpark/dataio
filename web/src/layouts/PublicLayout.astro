@@ -47,6 +47,9 @@ const mainClass =
     {noindex && <meta name="robots" content="noindex" />}
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>{pageTitle}</title>
+    <script is:inline>
+      document.documentElement.classList.add('js');
+    </script>
   </head>
   <body class={`min-h-screen flex flex-col text-gray-900 ${background === 'white' ? 'bg-white' : 'bg-gray-50'}`}>
     <div id="top" tabindex="-1" class="focus:outline-none"></div>
@@ -69,6 +72,37 @@ const mainClass =
     {assistant && <AssistantLauncher client:idle />}
   </body>
 </html>
+
+<script>
+  // Scroll reveal: fade blocks marked data-reveal in when they first come into view.
+  // Blocks that appear together play one after another (at most 5 steps of 80 ms).
+  const blocks = document.querySelectorAll<HTMLElement>('[data-reveal]');
+  if (!('IntersectionObserver' in window)) {
+    document.documentElement.classList.remove('js');
+  } else if (blocks.length > 0) {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        let step = 0;
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const block = entry.target as HTMLElement;
+          observer.unobserve(block);
+          const delay = Math.min(step++, 5) * 0.08;
+          block.style.setProperty('--reveal-delay', `${delay}s`);
+          block.classList.add('is-revealed');
+          // Once it has appeared, drop the effect so hover styles work normally.
+          window.setTimeout(() => {
+            block.removeAttribute('data-reveal');
+            block.classList.remove('is-revealed');
+            block.style.removeProperty('--reveal-delay');
+          }, (0.7 + delay) * 1000 + 100);
+        }
+      },
+      { threshold: 0.12, rootMargin: '0px 0px -6% 0px' },
+    );
+    blocks.forEach((block) => observer.observe(block));
+  }
+</script>
 
 <style is:global>
   @import '../styles/global.css';

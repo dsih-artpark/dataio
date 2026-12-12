@@ -3,11 +3,15 @@
 **Data and AI Commons for One Health**
 Run by ARTPARK (AI & Robotics Technology Park), IISc Bengaluru.
 
+Last updated: 12 December 2026
+
 ---
 
 ## 1. About these terms
 
 These terms apply when you use the Data and AI Commons for One Health website, its API, Python SDK, command-line tool, and data assistant (together, "the platform"). By using the platform, or by ticking "I agree" when you download a dataset or create an account, you accept these terms.
+
+The platform is run by ARTPARK (AI & Robotics Technology Park), registered as I-Hub for Robotics and Autonomous Systems Innovation Foundation, Ground Floor, Entrepreneurship Building, Indian Institute of Science, Bengaluru 560012.
 
 If you use the platform on behalf of an organisation, you confirm you are allowed to accept these terms for it.
 
@@ -94,5 +98,5 @@ These terms are governed by the laws of India. Disputes are subject to the court
 
 ## 13. Contact
 
-Data and AI Commons for One Health, ARTPARK, IISc Bengaluru
+Data and AI Commons for One Health, ARTPARK (I-Hub for Robotics and Autonomous Systems Innovation Foundation), Ground Floor, Entrepreneurship Building, Indian Institute of Science, Bengaluru 560012
 Email: **onehealth@artpark.in**

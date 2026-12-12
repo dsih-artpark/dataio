@@ -93,7 +93,11 @@ def test_email_sends_the_report(capsys):
     assert to == "team@example.org"
     assert subject == "DataIO archive report 2026-11-20: 1 archive copy to review"
     assert "CS0007DS0999" in text_body and "Nothing is deleted automatically" in text_body
-    assert html_body.startswith("<pre") and "CS0007DS0999" in html_body
+    assert "Monthly archive report" in html_body and "20 November 2026" in html_body
+    assert "<strong>CS0007DS0999</strong>" in html_body and "16 Oct 2026" in html_body
+    assert "What to do" in html_body
+    assert "archive/filestore/STANDARDISED/CS0007DS0999/20261016T064317Z/" in html_body
+    assert "Nothing to review this month" not in html_body
     assert "Report emailed to team@example.org." in capsys.readouterr().out
 
 
@@ -129,6 +133,9 @@ def test_email_is_sent_for_an_empty_month(capsys):
     assert code == 0
     assert email.sent[0][1] == "DataIO archive report 2026-11-20: 0 archive copies to review"
     assert "(0 of 1)" in email.sent[0][3]
+    html_body = email.sent[0][2]
+    assert "Nothing to review this month" in html_body
+    assert "What to do" not in html_body and "<th" not in html_body
 
 
 def test_subject_mentions_unrecognised_files(capsys):

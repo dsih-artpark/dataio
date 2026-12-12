@@ -70,3 +70,51 @@ def test_a_shortened_stamp_is_not_read_as_a_date(capsys):
 
     out = capsys.readouterr().out
     assert "CS0007DS0996" in out and "unknown" in out
+
+
+class _FakeEmail:
+    def __init__(self, ok=True):
+        self.ok = ok
+        self.sent = []
+
+    def send_email(self, to_email, subject, html_body, text_body=None):
+        self.sent.append((to_email, subject, html_body, text_body))
+        return self.ok
+
+
+def test_email_sends_the_report(capsys):
+    email = _FakeEmail()
+    code = main(["--email", "team@example.org"], filestore=_FakeFilestore([OLD, RECENT]),
+                now=NOW, email_service=email)
+
+    assert code == 0
+    [(to, subject, html_body, text_body)] = email.sent
+    assert to == "team@example.org"
+    assert "2026-11-20" in subject and "1 archive copies" in subject
+    assert "CS0007DS0999" in text_body and "Nothing is deleted automatically" in text_body
+    assert html_body.startswith("<pre") and "CS0007DS0999" in html_body
+    assert "Report emailed to team@example.org." in capsys.readouterr().out
+
+
+def test_email_escapes_html(capsys):
+    email = _FakeEmail()
+    main(["--email", "a@b.org"], filestore=_FakeFilestore([], ["archive/filestore/<x>.csv"]),
+         now=NOW, email_service=email)
+
+    html_body = email.sent[0][2]
+    assert "&lt;x&gt;.csv" in html_body and "<x>" not in html_body
+
+
+def test_failed_email_returns_an_error(capsys):
+    code = main(["--email", "a@b.org"], filestore=_FakeFilestore([OLD]),
+                now=NOW, email_service=_FakeEmail(ok=False))
+
+    assert code == 1
+    assert "Failed to email the report" in capsys.readouterr().err
+
+
+def test_no_email_without_the_flag(capsys):
+    email = _FakeEmail()
+    main([], filestore=_FakeFilestore([OLD]), now=NOW, email_service=email)
+
+    assert email.sent == []

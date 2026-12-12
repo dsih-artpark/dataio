@@ -73,8 +73,9 @@ def test_a_shortened_stamp_is_not_read_as_a_date(capsys):
 
 
 class _FakeEmail:
-    def __init__(self, ok=True):
+    def __init__(self, ok=True, debug_mode=False):
         self.ok = ok
+        self.debug_mode = debug_mode
         self.sent = []
 
     def send_email(self, to_email, subject, html_body, text_body=None):
@@ -90,7 +91,7 @@ def test_email_sends_the_report(capsys):
     assert code == 0
     [(to, subject, html_body, text_body)] = email.sent
     assert to == "team@example.org"
-    assert "2026-11-20" in subject and "1 archive copies" in subject
+    assert subject == "DataIO archive report 2026-11-20: 1 archive copy to review"
     assert "CS0007DS0999" in text_body and "Nothing is deleted automatically" in text_body
     assert html_body.startswith("<pre") and "CS0007DS0999" in html_body
     assert "Report emailed to team@example.org." in capsys.readouterr().out
@@ -118,3 +119,32 @@ def test_no_email_without_the_flag(capsys):
     main([], filestore=_FakeFilestore([OLD]), now=NOW, email_service=email)
 
     assert email.sent == []
+
+
+def test_email_is_sent_for_an_empty_month(capsys):
+    email = _FakeEmail()
+    code = main(["--email", "a@b.org"], filestore=_FakeFilestore([RECENT]),
+                now=NOW, email_service=email)
+
+    assert code == 0
+    assert email.sent[0][1] == "DataIO archive report 2026-11-20: 0 archive copies to review"
+    assert "(0 of 1)" in email.sent[0][3]
+
+
+def test_subject_mentions_unrecognised_files(capsys):
+    email = _FakeEmail()
+    main(["--email", "a@b.org"], filestore=_FakeFilestore([], ["archive/filestore/x.csv"]),
+         now=NOW, email_service=email)
+
+    assert email.sent[0][1].endswith("0 archive copies to review, 1 unrecognised file")
+
+
+def test_debug_mode_is_not_reported_as_sent(capsys):
+    email = _FakeEmail(debug_mode=True)
+    code = main(["--email", "a@b.org"], filestore=_FakeFilestore([OLD]),
+                now=NOW, email_service=email)
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "DEBUG_EMAIL is on" in captured.err
+    assert "Report emailed" not in captured.out

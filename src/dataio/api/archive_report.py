@@ -12,8 +12,12 @@ import html
 import re
 import sys
 from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING
 
 from dataio.api.services.filestore_service import FilestoreService
+
+if TYPE_CHECKING:
+    from dataio.api.services.email_service import EmailService
 
 STAMP_FORMAT = "%Y%m%dT%H%M%SZ"
 # strptime accepts unpadded fields, so check the fixed width first.
@@ -64,7 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None, filestore: FilestoreService | None = None,
-         now: datetime | None = None, email_service=None) -> int:
+         now: datetime | None = None, email_service: EmailService | None = None) -> int:
     args = build_parser().parse_args(argv)
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=args.older_than_days)
@@ -101,26 +105,41 @@ def main(argv: list[str] | None = None, filestore: FilestoreService | None = Non
     print(report)
 
     if args.email:
-        return send_report(args.email, report, len(rows), now, email_service)
+        return send_report(args.email, report, len(rows), len(unrecognised), now, email_service)
     return 0
 
 
-def send_report(to_email: str, report: str, count: int, now: datetime,
-                email_service=None) -> int:
-    """Email the report. Returns a non-zero exit code if sending fails, so cron logs it."""
+def report_subject(count: int, unrecognised: int, now: datetime) -> str:
+    copies = "archive copy" if count == 1 else "archive copies"
+    subject = f"DataIO archive report {now:%Y-%m-%d}: {count} {copies} to review"
+    if unrecognised:
+        subject += f", {unrecognised} unrecognised file{'' if unrecognised == 1 else 's'}"
+    return subject
+
+
+def send_report(to_email: str, report: str, count: int, unrecognised: int, now: datetime,
+                email_service: EmailService | None = None) -> int:
+    """Email the report. Returns a non-zero exit code if it isn't sent, so cron logs it."""
     if email_service is None:
+        # Imported here, not at the top: email_service reads its settings when it is
+        # imported, and .env is only loaded by the filestore_service import above.
         from dataio.api.services.email_service import EmailService
         email_service = EmailService()
 
-    subject = f"DataIO archive report {now:%Y-%m-%d}: {count} archive copies to review"
+    subject = report_subject(count, unrecognised, now)
     text_body = (
         f"{report}\n\n"
         "Nothing is deleted automatically. Review the list and delete approved copies "
-        "by hand (see the monthly archive cleanup issue in Linear).\n"
+        "by hand.\n"
     )
     html_body = f"<pre style=\"font-family: monospace\">{html.escape(text_body)}</pre>"
     if not email_service.send_email(to_email, subject, html_body, text_body):
         print(f"\nFailed to email the report to {to_email}.", file=sys.stderr)
+        return 1
+    if email_service.debug_mode:
+        # In debug mode send_email only prints the email and reports success.
+        print(f"\nDEBUG_EMAIL is on: the email was printed, not sent to {to_email}.",
+              file=sys.stderr)
         return 1
     print(f"\nReport emailed to {to_email}.")
     return 0

@@ -328,9 +328,9 @@ export default function DatasetSearch() {
             </button>
           </form>
           <p class="m-0 text-sm text-gray-600">
-            Searches titles, descriptions, column names, sources and tags. To ask a question in plain words, use the{' '}
+            Searches titles, descriptions, column names, sources and tags. To ask a question in plain words, ask{' '}
             <button type="button" onClick={() => openAssistant()} class="p-0 border-0 bg-transparent font-semibold text-primary-700 hover:text-primary-900 underline-offset-2 hover:underline">
-              data assistant
+              Mitra, the data assistant
             </button>
             .
           </p>
@@ -694,7 +694,7 @@ export default function DatasetSearch() {
             <div class="flex-[1_1_360px] flex flex-col gap-1.5">
               <h2 class="m-0 text-[17px] font-bold text-gray-900">Can’t find what you need?</h2>
               <p class="m-0 text-[15px] leading-relaxed text-gray-700">
-                Describe it in plain words and the data assistant will suggest datasets, or tell us what’s missing.
+                Describe it in plain words and Mitra, the data assistant, will suggest datasets, or tell us what’s missing.
               </p>
             </div>
             <div class="flex flex-wrap gap-2.5">

@@ -138,10 +138,10 @@ export default function DataChat({
         // FastAPI validation errors come as a list of objects, not a sentence.
         const detail = typeof errorData.detail === 'string' ? errorData.detail : null;
         if (response.status === 429) {
-          throw new Error(detail || 'You’ve reached today’s limit for the assistant. Please try again tomorrow, or sign in.');
+          throw new Error(detail || 'You’ve reached today’s limit for Mitra. Please try again tomorrow, or sign in.');
         }
         throw new Error(
-          response.status === 422 ? 'The assistant couldn’t read that message. Please start a new chat and try again.' : detail || 'Failed to send message'
+          response.status === 422 ? 'Mitra couldn’t read that message. Please start a new chat and try again.' : detail || 'Failed to send message'
         );
       }
 
@@ -258,7 +258,7 @@ export default function DataChat({
       {!hideHeader && <div class="px-4 py-3 border-b bg-gray-50 rounded-t-lg">
         <div class="flex items-center justify-between">
           <div>
-            <h2 class="font-semibold text-gray-900">Data Assistant</h2>
+            <h2 class="font-semibold text-gray-900">Mitra</h2>
             <p class="text-sm text-gray-500">Ask questions about available datasets</p>
           </div>
           {showProviderSelector && (
@@ -354,7 +354,7 @@ export default function DataChat({
             onInput={(e) => setInput(e.currentTarget.value)}
             onKeyDown={handleKeyDown}
             maxLength={PUBLIC_MESSAGE_CHARS}
-            aria-label="Your question for the data assistant"
+            aria-label="Your question for Mitra"
             placeholder="Ask about datasets..."
             disabled={isLoading}
             class="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 disabled:bg-gray-100 disabled:text-gray-500"
@@ -388,7 +388,7 @@ export default function DataChat({
           </button>
         </div>
         <p class="text-xs text-gray-500 mt-2">
-          Press Enter to send. The assistant can search datasets and provide information based on your access level.
+          Press Enter to send. Mitra can search datasets and provide information based on your access level.
         </p>
       </div>
     </div>

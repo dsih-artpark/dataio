@@ -105,9 +105,12 @@ def main(argv: list[str] | None = None, filestore: FilestoreService | None = Non
     print(report)
 
     if args.email:
-        scope_title = ("All archive copies" if args.all
-                       else f"Archive copies older than {args.older_than_days} days")
-        html_body = render_html(rows, unrecognised, now, scope_title)
+        if args.all:
+            scope_title, empty_text = "All archive copies", "No archive copies found."
+        else:
+            scope_title = f"Archive copies at least {args.older_than_days} days old"
+            empty_text = f"No archive copies at least {args.older_than_days} days old."
+        html_body = render_html(rows, unrecognised, now, scope_title, empty_text)
         return send_report(args.email, report, html_body, len(rows), len(unrecognised), now,
                            email_service)
     return 0
@@ -133,7 +136,8 @@ def _stat_box(value: str, label: str) -> str:
     )
 
 
-def render_html(rows: list, unrecognised: list[str], now: datetime, scope_title: str) -> str:
+def render_html(rows: list[tuple[dict, datetime | None]], unrecognised: list[str],
+                now: datetime, scope_title: str, empty_text: str) -> str:
     """The HTML email: summary boxes, a table of archive copies and the next steps."""
     esc = html.escape
     count = len(rows)
@@ -153,7 +157,7 @@ def render_html(rows: list, unrecognised: list[str], now: datetime, scope_title:
         body_rows = []
         for i, (archive, archived_on) in enumerate(rows):
             stripe = "#fafafa" if i % 2 else "#ffffff"
-            date = archived_on.strftime("%d %b %Y") if archived_on else "Unknown"
+            date = f"{archived_on.day} {archived_on:%b %Y}" if archived_on else "Unknown"
             age = f"{(now - archived_on).days} days" if archived_on else "?"
             files = f"{archive['files']} file{'' if archive['files'] == 1 else 's'}"
             body_rows.append(
@@ -176,11 +180,12 @@ def render_html(rows: list, unrecognised: list[str], now: datetime, scope_title:
             + "".join(body_rows) + "</table>"
         )
     else:
+        # With unrecognised files there is still something to check, so don't say "nothing".
+        note = ("<strong>No archive copies to review.</strong>" if unrecognised
+                else f"<strong>Nothing to review this month.</strong> {esc(empty_text)}")
         listing = (
             '<div style="background: #f0fdf4; border: 1px solid #bbf7d0; color: #166534; '
-            'padding: 16px; border-radius: 8px; margin: 0 0 24px 0;">'
-            "<strong>Nothing to review this month.</strong> "
-            f"No {esc(scope_title[0].lower() + scope_title[1:])}.</div>"
+            f'padding: 16px; border-radius: 8px; margin: 0 0 24px 0;">{note}</div>'
         )
 
     warning = ""
@@ -229,7 +234,7 @@ def render_html(rows: list, unrecognised: list[str], now: datetime, scope_title:
         'padding: 24px 30px; border-radius: 10px 10px 0 0;">'
         '<h1 style="color: #ffffff; margin: 0; font-size: 22px;">Monthly archive report</h1>'
         f'<div style="color: #e0e7ff; font-size: 14px;">DataIO &middot; '
-        f"{now:%d %B %Y}</div></div>"
+        f"{now.day} {now:%B %Y}</div></div>"
         '<div style="background: #ffffff; padding: 30px; border: 1px solid #e0e0e0; '
         'border-top: none; border-radius: 0 0 10px 10px;">'
         + stats + listing + warning + steps + folders

@@ -155,3 +155,58 @@ def test_debug_mode_is_not_reported_as_sent(capsys):
     assert code == 1
     assert "DEBUG_EMAIL is on" in captured.err
     assert "Report emailed" not in captured.out
+
+
+def test_email_html_escapes_values_from_the_bucket(capsys):
+    email = _FakeEmail()
+    hostile = _archive("<script>x</script>", "20261016T064317Z")
+    main(["--email", "a@b.org"], filestore=_FakeFilestore([hostile], ["archive/<script>y.csv"]),
+         now=NOW, email_service=email)
+
+    html_body = email.sent[0][2]
+    assert "<script>" not in html_body
+    assert "&lt;script&gt;x&lt;/script&gt;" in html_body
+    assert "archive/&lt;script&gt;y.csv" in html_body
+
+
+def test_email_html_for_an_unreadable_stamp(capsys):
+    email = _FakeEmail()
+    main(["--email", "a@b.org"], filestore=_FakeFilestore([BAD_STAMP]), now=NOW,
+         email_service=email)
+
+    html_body = email.sent[0][2]
+    assert "CS0007DS0997" in html_body and "Unknown" in html_body and ">?<" in html_body
+
+
+def test_email_html_titles_and_empty_notes(capsys):
+    email = _FakeEmail()
+    main(["--email", "a@b.org"], filestore=_FakeFilestore([OLD]), now=NOW, email_service=email)
+    assert "Archive copies at least 30 days old" in email.sent[0][2]
+
+    main(["--all", "--email", "a@b.org"], filestore=_FakeFilestore([]), now=NOW,
+         email_service=email)
+    assert "No archive copies found." in email.sent[1][2]
+    assert "No all" not in email.sent[1][2]
+
+
+def test_email_html_warns_about_unrecognised_files(capsys):
+    email = _FakeEmail()
+    main(["--email", "a@b.org"], filestore=_FakeFilestore([], ["archive/filestore/x.csv"]),
+         now=NOW, email_service=email)
+
+    html_body = email.sent[0][2]
+    assert "1 unrecognised file" in html_body and "doesn&#39;t follow" in html_body
+    assert "No archive copies to review." in html_body
+    assert "Nothing to review this month" not in html_body
+
+
+def test_email_html_dates_have_no_leading_zero(capsys):
+    email = _FakeEmail()
+    early = _archive("CS0007DS0995", "20261005T000000Z")
+    main(["--email", "a@b.org"], filestore=_FakeFilestore([early]),
+         now=datetime(2026, 11, 5, tzinfo=timezone.utc), email_service=email)
+
+    html_body = email.sent[0][2]
+    assert "5 Oct 2026" in html_body and "05 Oct" not in html_body
+    assert "5 November 2026" in html_body and "05 November" not in html_body
+    assert "1 file<" in html_body

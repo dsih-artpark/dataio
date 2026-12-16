@@ -193,8 +193,9 @@ export default function UnifiedAccountSettings() {
     try {
       await api.revokeSession(sessionId);
       if (isCurrent) {
-        await api.logout();
-        window.location.replace('/login');
+        // An ARTPARK SSO session also logs out on Keycloak (and so on every ARTPARK app).
+        const keycloakLogoutUrl = await api.logout();
+        window.location.replace(keycloakLogoutUrl ?? '/login');
         return;
       }
       setSessions(sessions.filter((session) => session.id !== sessionId));

@@ -54,6 +54,11 @@ interface ApiError {
   detail: string | { message?: string };
 }
 
+// A message for the login page, kept across the redirect to /login.
+const LOGIN_NOTICE_KEY = 'login_notice';
+// The server's 401 `detail.code` when Keycloak ended an ARTPARK SSO session.
+const ARTPARK_SESSION_ENDED = 'artpark_session_ended';
+
 export class ApiRequestError extends Error {
   detailData?: unknown;
   statusCode?: number;
@@ -69,6 +74,8 @@ export class ApiRequestError extends Error {
 interface AuthProviders {
   google: boolean;
   github: boolean;
+  /** ARTPARK login (Keycloak), shared with other ARTPARK apps. */
+  keycloak: boolean;
   passkey: boolean;
 }
 
@@ -102,10 +109,22 @@ class ApiClient {
   }
 
   constructor() {
-    // Load tokens from sessionStorage on init
-    if (typeof window !== 'undefined') {
-      this.accessToken = sessionStorage.getItem('access_token');
+    if (typeof window === 'undefined') return;
+
+    // `?login=oauth` is added by the server after an OAuth login (ARTPARK, Google,
+    // GitHub). The refresh cookie now belongs to whoever just logged in, so drop
+    // the token this tab kept: it may be another user's. The next restoreSession()
+    // then refreshes from the new cookie.
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('login') === 'oauth') {
+      sessionStorage.removeItem('access_token');
+      url.searchParams.delete('login');
+      // Keep the #fragment: the login page reads its OAuth result from it.
+      window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+      return;
     }
+
+    this.accessToken = sessionStorage.getItem('access_token');
   }
 
   setTokens(accessToken: string) {
@@ -224,13 +243,26 @@ class ApiClient {
   }
 
   private async _doRefreshToken(): Promise<boolean> {
-    try {
-      const response = await fetch(`${API_URL}/web/auth/refresh`, {
+    const send = () =>
+      fetch(`${API_URL}/web/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({}),
       });
+
+    try {
+      let response = await send();
+
+      // Another tab may have refreshed with the same cookie a moment earlier.
+      // The server lets only one of them win, so wait briefly and try once more
+      // with the new cookie that tab received. Not when the ARTPARK session has
+      // ended: the server has already ended this session, so a retry cannot help.
+      if (response.status === 401) {
+        if (await this.keepArtparkSessionEndedNotice(response)) return false;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        response = await send();
+      }
 
       if (!response.ok) return false;
 
@@ -239,6 +271,35 @@ class ApiClient {
       return true;
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * If the refresh was refused because Keycloak ended the ARTPARK session, keep
+   * the server's message for the login page and return true.
+   */
+  private async keepArtparkSessionEndedNotice(response: Response): Promise<boolean> {
+    try {
+      const body = (await response.clone().json()) as { detail?: { code?: string; message?: string } };
+      if (body?.detail?.code !== ARTPARK_SESSION_ENDED) return false;
+      sessionStorage.setItem(
+        LOGIN_NOTICE_KEY,
+        body.detail.message || 'Your ARTPARK session has ended. Please log in again.'
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The message kept for the login page (see keepArtparkSessionEndedNotice), read once. */
+  takeLoginNotice(): string | null {
+    try {
+      const notice = sessionStorage.getItem(LOGIN_NOTICE_KEY);
+      sessionStorage.removeItem(LOGIN_NOTICE_KEY);
+      return notice;
+    } catch {
+      return null;
     }
   }
 
@@ -334,17 +395,31 @@ class ApiClient {
     return data;
   }
 
-  async logout() {
+  /**
+   * Log out of DataIO.
+   * Returns Keycloak's logout page for an ARTPARK SSO session (open it to log out
+   * of every ARTPARK app), otherwise null.
+   */
+  async logout(): Promise<string | null> {
+    let logoutUrl: string | null = null;
     try {
-      await this.request(
+      // Send the access token too (if any), so the server can still find an
+      // ARTPARK session when the refresh cookie is missing.
+      const data = await this.request<{ logout_url?: string }>(
         '/auth/logout',
-        { method: 'POST', body: JSON.stringify({}) },
+        {
+          method: 'POST',
+          body: JSON.stringify({}),
+          headers: this.accessToken ? { Authorization: `Bearer ${this.accessToken}` } : {},
+        },
         false
       );
+      logoutUrl = data?.logout_url ?? null;
     } catch {
       // Ignore logout errors
     }
     this.clearTokens();
+    return logoutUrl;
   }
 
   async listSessions() {
@@ -395,7 +470,7 @@ class ApiClient {
     return data;
   }
 
-  startOAuth(provider: 'google' | 'github', nextPath?: string) {
+  startOAuth(provider: 'google' | 'github' | 'keycloak', nextPath?: string) {
     const currentPath =
       nextPath ||
       (typeof window !== 'undefined'
@@ -408,6 +483,9 @@ class ApiClient {
       } catch {
         // Ignore storage failures.
       }
+      // Backup for `?login=oauth`: a new login must never reuse this tab's old token.
+      // If the login is cancelled, the next page simply refreshes from the cookie.
+      this.clearTokens();
     }
 
     const params = new URLSearchParams({ next: currentPath });

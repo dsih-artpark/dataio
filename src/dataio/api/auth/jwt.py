@@ -40,16 +40,25 @@ REFRESH_COOKIE_NAME = os.getenv("REFRESH_COOKIE_NAME", "dataio_refresh_token")
 class TokenPayload:
     """Decoded JWT token payload."""
 
-    def __init__(self, sub: str, exp: datetime, type: str, jti: Optional[str] = None):
+    def __init__(
+        self,
+        sub: str,
+        exp: datetime,
+        type: str,
+        jti: Optional[str] = None,
+        sid: Optional[str] = None,
+    ):
         self.sub = sub  # Subject (user email)
         self.exp = exp  # Expiration time
         self.type = type  # Token type ('access' or 'refresh')
         self.jti = jti  # JWT ID (for refresh tokens)
+        self.sid = sid  # Session row id (for access tokens)
 
 
 def create_access_token(
     user_email: str,
     expires_delta: Optional[timedelta] = None,
+    session_id: Optional[str] = None,
 ) -> str:
     """
     Create a new access token for a user.
@@ -57,6 +66,9 @@ def create_access_token(
     Args:
         user_email: The email of the user
         expires_delta: Optional custom expiration time
+        session_id: The session row this token belongs to. Each request checks
+            that this session is still active, so a logout or revoke takes
+            effect at once instead of when the token expires.
 
     Returns:
         str: Encoded JWT access token
@@ -72,6 +84,8 @@ def create_access_token(
         "iat": datetime.now(timezone.utc),
         "type": "access",
     }
+    if session_id:
+        payload["sid"] = session_id
 
     token = jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
     logger.info(f"Created access token for user: {user_email}")
@@ -141,6 +155,7 @@ def verify_token(token: str) -> TokenPayload:
             exp=datetime.fromtimestamp(payload["exp"], tz=timezone.utc),
             type=payload.get("type", "access"),
             jti=payload.get("jti"),
+            sid=payload.get("sid"),
         )
     except jwt.ExpiredSignatureError:
         logger.warning("Token has expired")
@@ -148,6 +163,89 @@ def verify_token(token: str) -> TokenPayload:
     except jwt.InvalidTokenError as e:
         logger.warning(f"Invalid token: {str(e)}")
         raise AuthenticationError("Invalid token")
+
+
+def _decode_ignoring_expiry(token: Optional[str]) -> Optional[dict]:
+    """Decode one of our tokens, checking the signature but not the expiry. None if invalid."""
+    if not token:
+        return None
+    try:
+        return jwt.decode(
+            token,
+            JWT_SECRET_KEY,
+            algorithms=[JWT_ALGORITHM],
+            options={"verify_exp": False},
+        )
+    except jwt.InvalidTokenError:
+        return None
+
+
+def find_session_for_logout(
+    refresh_token: Optional[str] = None,
+    access_token: Optional[str] = None,
+) -> Optional[Session]:
+    """
+    Find the session a logout is about, even if it is already revoked or expired.
+
+    Only used to learn how the user logged in (for example `keycloak_sid`),
+    never to let anyone in. Tries the refresh token first, then the session id
+    inside the access token. Signatures are checked; only expiry is ignored.
+    """
+    refresh = _decode_ignoring_expiry(refresh_token)
+    access = _decode_ignoring_expiry(access_token)
+
+    db = DBSession()
+    try:
+        row = None
+        if refresh and refresh.get("type") == "refresh" and refresh.get("jti"):
+            row = (
+                db.query(Session)
+                .filter(
+                    (Session.refresh_token_jti_hash == hash_refresh_token_jti(refresh["jti"]))
+                    | (Session.refresh_token == refresh_token)
+                )
+                .first()
+            )
+        if row is None and access and access.get("type") == "access" and access.get("sid"):
+            try:
+                row_id = uuid.UUID(access["sid"])
+            except (TypeError, ValueError):
+                row_id = None
+            if row_id:
+                row = (
+                    db.query(Session)
+                    .filter(Session.id == row_id, Session.user_email == access.get("sub"))
+                    .first()
+                )
+        if row is not None:
+            db.expunge(row)
+        return row
+    finally:
+        db.close()
+
+
+def session_is_active(db, session_id: str) -> bool:
+    """
+    True if the session row exists, is not revoked and has not expired.
+
+    Args:
+        db: An open database session
+        session_id: The `sid` from an access token
+    """
+    try:
+        row_id = uuid.UUID(session_id)
+    except (TypeError, ValueError):
+        return False
+    active = (
+        db.query(Session.id)
+        .filter(
+            Session.id == row_id,
+            Session.revoked_at.is_(None),
+            Session.expires_at > datetime.now(timezone.utc),
+        )
+        .first()
+    )
+    return active is not None
 
 
 def get_current_web_user(
@@ -184,6 +282,10 @@ def get_current_web_user(
             user = session.query(User).filter(User.email == payload.sub).first()
             if not user:
                 raise AuthenticationError("User not found")
+            # Stop at once after logout or revoke. Tokens made before this
+            # check existed have no sid; they still work until they expire.
+            if payload.sid is not None and not session_is_active(session, payload.sid):
+                raise AuthenticationError("Session has ended")
             try:
                 ensure_user_can_authenticate(user)
             except HTTPException as exc:
@@ -248,6 +350,7 @@ def create_session(
     refresh_token_jti: Optional[str] = None,
     user_agent: Optional[str] = None,
     ip_address: Optional[str] = None,
+    keycloak_sid: Optional[str] = None,
 ) -> Session:
     """
     Create a new session record in the database.
@@ -258,6 +361,7 @@ def create_session(
         expires_at: When the session expires
         user_agent: Optional browser user agent
         ip_address: Optional client IP address
+        keycloak_sid: Keycloak session id, only for ARTPARK SSO logins
 
     Returns:
         Session: The created session object
@@ -278,6 +382,7 @@ def create_session(
             user_agent=user_agent,
             ip_address=ip_address,
             last_seen_at=datetime.now(timezone.utc),
+            keycloak_sid=keycloak_sid,
         )
         session.add(db_session)
         session.commit()
@@ -287,6 +392,62 @@ def create_session(
     except Exception as e:
         session.rollback()
         logger.error(f"Failed to create session: {str(e)}")
+        raise
+    finally:
+        session.close()
+
+
+def renew_session(
+    session_id,
+    refresh_token_jti: str,
+    expires_at: datetime,
+    previous_refresh_token: str,
+) -> bool:
+    """
+    Give an active session a new refresh token, keeping the same row.
+
+    Keeping the row means the session id inside every open tab's access
+    token stays valid. Only a real logout or revoke ends the session.
+
+    The row is only updated if it still holds `previous_refresh_token`. When two
+    refreshes race with the same cookie, only the first one wins. The second
+    gets False (401) instead of silently replacing the token the browser keeps.
+
+    Returns:
+        bool: False if the session was revoked, expired, or already renewed
+    """
+    previous = _decode_ignoring_expiry(previous_refresh_token)
+    if not previous or not previous.get("jti"):
+        return False
+
+    session = DBSession()
+    try:
+        updated = (
+            session.query(Session)
+            .filter(
+                Session.id == session_id,
+                (
+                    (Session.refresh_token_jti_hash == hash_refresh_token_jti(previous["jti"]))
+                    | (Session.refresh_token == previous_refresh_token)
+                ),
+                Session.revoked_at.is_(None),
+                Session.expires_at > datetime.now(timezone.utc),
+            )
+            .update(
+                {
+                    "refresh_token": None,
+                    "refresh_token_jti_hash": hash_refresh_token_jti(refresh_token_jti),
+                    "expires_at": expires_at,
+                    "last_seen_at": datetime.now(timezone.utc),
+                },
+                synchronize_session=False,
+            )
+        )
+        session.commit()
+        return updated == 1
+    except Exception as e:
+        session.rollback()
+        logger.error(f"Failed to renew session: {str(e)}")
         raise
     finally:
         session.close()
@@ -359,6 +520,36 @@ def revoke_all_user_sessions(user_email: str) -> int:
     except Exception as e:
         session.rollback()
         logger.error(f"Failed to revoke user sessions: {str(e)}")
+        raise
+    finally:
+        session.close()
+
+
+def revoke_sessions_by_keycloak_sid(keycloak_sid: str) -> int:
+    """
+    Revoke the sessions made from one Keycloak session (ARTPARK SSO logout).
+
+    Other sessions of the same user (OTP, passkey, Google, GitHub) stay active.
+
+    Returns:
+        int: Number of sessions revoked
+    """
+    session = DBSession()
+    try:
+        result = (
+            session.query(Session)
+            .filter(
+                Session.keycloak_sid == keycloak_sid,
+                Session.revoked_at.is_(None),
+            )
+            .update({"revoked_at": datetime.now(timezone.utc)})
+        )
+        session.commit()
+        logger.info("Revoked %s sessions for a Keycloak logout", result)
+        return result
+    except Exception as e:
+        session.rollback()
+        logger.error(f"Failed to revoke Keycloak sessions: {str(e)}")
         raise
     finally:
         session.close()

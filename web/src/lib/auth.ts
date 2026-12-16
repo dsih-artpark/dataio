@@ -152,10 +152,12 @@ export async function loginWithOTP(email: string, code: string): Promise<{
 
 /**
  * Logout and clear state.
+ * Returns Keycloak's logout page for an ARTPARK SSO session, otherwise null.
  */
-export async function logout(): Promise<void> {
-  await api.logout();
+export async function logout(): Promise<string | null> {
+  const logoutUrl = await api.logout();
   resetAuthState();
+  return logoutUrl;
 }
 
 /**

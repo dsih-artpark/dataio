@@ -24,6 +24,7 @@ from dataio.api.database.models import (
 )
 from dataio.api.services.base_service import BaseService
 from dataio.api.services.email_service import EmailService
+from dataio.api.auth import keycloak
 from dataio.api.auth.otp import create_otp, verify_otp
 from dataio.api.auth.email_validator import validate_registration_email
 from dataio.api.auth.security import (
@@ -38,10 +39,13 @@ from dataio.api.auth.jwt import (
     create_access_token,
     create_refresh_token,
     create_session,
+    find_session_for_logout,
     get_current_session,
     revoke_session,
     revoke_session_by_id as revoke_session_record,
     revoke_all_user_sessions,
+    revoke_sessions_by_keycloak_sid,
+    renew_session,
     validate_refresh_token,
 )
 from dataio.api.auth.passkey import (
@@ -71,6 +75,17 @@ GITHUB_OAUTH_REDIRECT_URI = os.getenv(
     "GITHUB_OAUTH_REDIRECT_URI",
     f"{WEB_API_BASE_URL}/api/v1/web/auth/oauth/github/callback",
 )
+
+# Saved in `users.verified_by` when an ARTPARK SSO (Keycloak) login approved the
+# user, instead of a DataIO admin.
+SSO_APPROVER = "artpark-sso"
+
+# 401 reply when Keycloak ended an ARTPARK SSO session. The `code` lets the web
+# app show the message on the login page (web/src/lib/api.ts).
+ARTPARK_SESSION_ENDED = {
+    "code": "artpark_session_ended",
+    "message": "Your ARTPARK session has ended. Please log in again.",
+}
 
 logger = logging.getLogger(__name__)
 
@@ -110,17 +125,34 @@ class WebAuthService(BaseService):
         user: User,
         user_agent: Optional[str] = None,
         ip_address: Optional[str] = None,
+        keycloak_sid: Optional[str] = None,
+        session_id=None,
+        previous_refresh_token: Optional[str] = None,
     ) -> dict:
-        access_token = create_access_token(user.email)
+        """
+        Make the tokens for a user.
+
+        A new login (no `session_id`) creates a session row. A token refresh
+        passes its `session_id` and the refresh token it used, and the same row
+        gets a new refresh token only if it still holds that old one.
+        The access token carries the session id, so ending the session stops
+        the access token at once.
+        """
         refresh_token, refresh_jti, expires_at = create_refresh_token(user.email)
-        create_session(
-            user_email=user.email,
-            refresh_token=refresh_token,
-            refresh_token_jti=refresh_jti,
-            expires_at=expires_at,
-            user_agent=user_agent,
-            ip_address=ip_address,
-        )
+        if session_id is None:
+            session_id = create_session(
+                user_email=user.email,
+                refresh_token=refresh_token,
+                refresh_token_jti=refresh_jti,
+                expires_at=expires_at,
+                user_agent=user_agent,
+                ip_address=ip_address,
+                keycloak_sid=keycloak_sid,
+            ).id
+        elif not renew_session(session_id, refresh_jti, expires_at, previous_refresh_token):
+            # Logged out, revoked, or already renewed by another request at the same time.
+            raise HTTPException(status_code=401, detail="Invalid or expired refresh token")
+        access_token = create_access_token(user.email, session_id=str(session_id))
         return {
             "access_token": access_token,
             "refresh_token": refresh_token,
@@ -165,13 +197,24 @@ class WebAuthService(BaseService):
         session,
         email_verified: bool,
         source: str,
+        approved_upstream: bool = False,
     ) -> tuple[User, str, Optional[str], bool]:
+        """
+        Find a user, or create one.
+
+        A new user's status comes from the email domain (see email_validator).
+        With `approved_upstream=True` (ARTPARK SSO) the domain check is skipped and
+        the new user starts verified: Keycloak has already approved them.
+        """
         user = session.query(User).filter(User.email == email).first()
         created = False
         if user:
             return user, user.verification_status, None, created
 
-        _, verification_status, status_message = validate_registration_email(email)
+        if approved_upstream:
+            verification_status, status_message = "verified", None
+        else:
+            _, verification_status, status_message = validate_registration_email(email)
         now = datetime.now(timezone.utc)
         user = User(
             email=email,
@@ -183,6 +226,7 @@ class WebAuthService(BaseService):
             verification_status=verification_status,
             registered_at=now,
             verified_at=now if verification_status == "verified" else None,
+            verified_by=SSO_APPROVER if approved_upstream else None,
         )
         session.add(user)
         session.commit()
@@ -453,6 +497,7 @@ class WebAuthService(BaseService):
         refresh_token: str,
         user_agent: Optional[str] = None,
         ip_address: Optional[str] = None,
+        keycloak_refresh_token: Optional[str] = None,
     ) -> dict:
         """
         Refresh access token using refresh token.
@@ -461,9 +506,12 @@ class WebAuthService(BaseService):
             refresh_token: The refresh token
             user_agent: Optional browser user agent
             ip_address: Optional client IP address
+            keycloak_refresh_token: The Keycloak refresh token from its cookie
+                (ARTPARK SSO sessions only)
 
         Returns:
-            dict: Response with new tokens
+            dict: Response with new tokens. For an ARTPARK SSO session it may also
+            have `keycloak_refresh_token`, the new one for the cookie.
 
         Raises:
             HTTPException: If refresh fails
@@ -495,14 +543,24 @@ class WebAuthService(BaseService):
         finally:
             session.close()
 
-        # Revoke old session
-        revoke_session(refresh_token)
+        new_keycloak_token = None
+        if db_session.keycloak_sid:
+            new_keycloak_token = self._refresh_keycloak_session(
+                db_session,
+                keycloak_refresh_token,
+                ip_address=ip_address,
+                user_agent=user_agent,
+            )
 
+        # Same session row, new refresh token. Open tabs keep working, and the
+        # Keycloak link (keycloak_sid) stays on the row.
         auth_payload = self._create_auth_payload(
             user=user,
-            user_agent=user_agent,
-            ip_address=ip_address,
+            session_id=db_session.id,
+            previous_refresh_token=refresh_token,
         )
+        if new_keycloak_token:
+            auth_payload["keycloak_refresh_token"] = new_keycloak_token
 
         self.logger.info(f"Tokens refreshed for user: {user_email}")
         record_auth_event(
@@ -515,21 +573,132 @@ class WebAuthService(BaseService):
         )
         return auth_payload
 
-    def logout(self, refresh_token: str) -> dict:
+    def _refresh_keycloak_session(
+        self,
+        db_session: WebSession,
+        keycloak_refresh_token: Optional[str],
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Optional[str]:
+        """
+        Ask Keycloak if an ARTPARK SSO session may go on, at each DataIO token refresh.
+
+        - Keycloak refuses (logged out elsewhere, user disabled, session expired),
+          the cookie's token belongs to another Keycloak session, or the Keycloak
+          cookie is missing: the DataIO session is ended, 401.
+        - Keycloak cannot be reached: the session goes on this time (a Keycloak
+          hiccup must not log everyone out); it is asked again next refresh.
+        - Keycloak agrees: returns its new refresh token, for the cookie.
+
+        Returns:
+            The new Keycloak refresh token; None keeps the cookie as it is.
+        """
+        reason = "no_keycloak_token"
+        if keycloak_refresh_token:
+            try:
+                return keycloak.refresh(
+                    keycloak_refresh_token, expected_sid=db_session.keycloak_sid
+                )
+            except keycloak.KeycloakUnavailable as exc:
+                self.logger.warning(
+                    "Keycloak not reachable on token refresh, keeping the session: %s", exc
+                )
+                return None
+            except keycloak.KeycloakSessionMismatch:
+                reason = "keycloak_session_mismatch"
+            except keycloak.KeycloakSessionEnded:
+                reason = "keycloak_session_ended"
+
+        revoke_session_record(db_session.user_email, str(db_session.id))
+        record_auth_event(
+            event_type="token.refresh",
+            outcome="failed",
+            actor_email=db_session.user_email,
+            target_email=db_session.user_email,
+            ip_address=ip_address,
+            user_agent=user_agent,
+            details={"reason": reason},
+        )
+        raise HTTPException(status_code=401, detail=ARTPARK_SESSION_ENDED)
+
+    def logout(
+        self,
+        refresh_token: Optional[str],
+        access_token: Optional[str] = None,
+        keycloak_refresh_token: Optional[str] = None,
+    ) -> dict:
         """
         Logout by revoking the session.
 
         Args:
-            refresh_token: The refresh token to revoke
+            refresh_token: The refresh token to revoke (from the cookie)
+            access_token: The access token, used only to find the session when
+                the refresh cookie is missing
+            keycloak_refresh_token: The Keycloak refresh token from its cookie,
+                used to end the Keycloak session (ARTPARK SSO only)
 
         Returns:
-            dict: Response with status
+            dict: Response with status. For an ARTPARK SSO session it also has
+            `logout_url`, Keycloak's logout page, so the browser can log out of
+            every ARTPARK app. The Keycloak session is also ended from the server.
+            This works even if the DataIO session already
+            ended (revoked elsewhere or expired), so the Keycloak session is
+            never left behind.
         """
-        revoked = revoke_session(refresh_token)
-        if revoked:
+        current = find_session_for_logout(refresh_token, access_token)
+        if refresh_token and revoke_session(refresh_token):
             self.logger.info("Session revoked successfully")
+        elif current and current.revoked_at is None:
+            # No usable refresh cookie, but the access token named the session:
+            # end that session too, so its access token stops working now.
+            if revoke_session_record(current.user_email, str(current.id)):
+                self.logger.info("Session revoked via access token")
         record_auth_event(event_type="logout", outcome="success")
+        if current and current.keycloak_sid and keycloak.is_configured():
+            # End the Keycloak session from the server, so every ARTPARK app is
+            # logged out even if the browser never reaches Keycloak's page.
+            keycloak.end_session(keycloak_refresh_token)
+            # The browser still visits Keycloak's logout page to clear Keycloak's own
+            # cookie. The session has already ended, so Keycloak does not ask to confirm.
+            return {"logged_out": True, "logout_url": keycloak.logout_url()}
         return {"logged_out": True}
+
+    def has_active_keycloak_session(self, refresh_token: Optional[str]) -> bool:
+        """
+        True if the refresh token belongs to an active ARTPARK SSO session whose
+        user may still log in.
+
+        Used by the silent ARTPARK link to skip Keycloak. A session from another
+        login method (OTP, passkey, Google, GitHub) does not count: it may be a
+        different person on a shared machine, so Keycloak must be asked instead.
+        """
+        current = get_current_session(refresh_token)
+        if not current or not current.keycloak_sid:
+            return False
+        session = DBSession()
+        try:
+            user = session.query(User).filter(User.email == current.user_email).first()
+            return bool(
+                user
+                and getattr(user, "verification_status", "verified") == "verified"
+                and not get_auth_block_reason(user)
+            )
+        finally:
+            session.close()
+
+    def logout_keycloak_session(self, keycloak_sid: str) -> dict:
+        """
+        End the DataIO sessions made from one Keycloak session.
+
+        Called when Keycloak reports a logout on another ARTPARK app.
+        """
+        count = revoke_sessions_by_keycloak_sid(keycloak_sid)
+        record_auth_event(
+            event_type="logout.keycloak_backchannel",
+            outcome="success",
+            details={"revoked_sessions": count},
+        )
+        return {"revoked_sessions": count}
 
     def logout_all_sessions(self, user_email: str) -> dict:
         """
@@ -595,11 +764,27 @@ class WebAuthService(BaseService):
         self,
         user_email: str,
         session_id: str,
+        current_refresh_token: Optional[str] = None,
+        keycloak_refresh_token: Optional[str] = None,
     ) -> dict:
-        """Revoke one active session owned by the current user."""
+        """
+        Revoke one active session owned by the current user.
+
+        When it is this browser's own ARTPARK SSO session (found from
+        `current_refresh_token`), the Keycloak session is ended too, with the
+        browser's Keycloak cookie. Otherwise the logout that follows could no
+        longer do it, and Keycloak would ask "Do you want to log out?".
+        """
+        # Looked up before revoking: an ended session can no longer be found this way.
+        current = get_current_session(current_refresh_token) if keycloak_refresh_token else None
+        ends_keycloak = bool(
+            current and str(current.id) == str(session_id) and current.keycloak_sid
+        )
         revoked = revoke_session_record(user_email, session_id)
         if not revoked:
             raise HTTPException(status_code=404, detail="Session not found")
+        if ends_keycloak and keycloak.is_configured():
+            keycloak.end_session(keycloak_refresh_token)
         record_auth_event(
             event_type="session.revoke",
             outcome="success",
@@ -1644,8 +1829,17 @@ class WebAuthService(BaseService):
     # OAuth Methods
     # =============================================================================
 
-    def get_oauth_authorize_url(self, provider: str, state: str) -> str:
+    def get_oauth_authorize_url(
+        self,
+        provider: str,
+        state: str,
+        silent: bool = False,
+        nonce: Optional[str] = None,
+    ) -> str:
         provider = provider.lower()
+        if provider == "keycloak":
+            return keycloak.authorize_url(state, nonce=nonce, silent=silent)
+
         if provider == "google":
             if not GOOGLE_OAUTH_CLIENT_ID:
                 raise HTTPException(status_code=503, detail="Google SSO is not configured")
@@ -1678,56 +1872,100 @@ class WebAuthService(BaseService):
         provider_user_id: str,
         candidate_emails: list[tuple[str, bool]],
         source: str,
+        approved_upstream: bool = False,
     ) -> tuple[User, str, Optional[str]]:
+        """
+        Find or create the DataIO user for an OAuth login.
+
+        With `approved_upstream=True` (ARTPARK SSO) the login itself is the
+        approval: a new user starts verified, and an existing pending user is
+        verified. Rejected and suspended users stay blocked, since a DataIO admin
+        decided that.
+        """
         session = DBSession()
         try:
-            normalized_candidates = [
-                (normalize_email(email), verified)
-                for email, verified in candidate_emails
-                if email and verified
-            ]
-            if not normalized_candidates:
-                raise HTTPException(status_code=400, detail="No verified email available from OAuth provider")
-
-            existing_identity = (
-                session.query(OAuthIdentity)
-                .filter(
-                    OAuthIdentity.provider == provider,
-                    OAuthIdentity.provider_user_id == provider_user_id,
-                )
-                .first()
-            )
-            if existing_identity:
-                linked_user = (
-                    session.query(User)
-                    .filter(User.email == existing_identity.user_email)
-                    .first()
-                )
-                if not linked_user:
-                    raise HTTPException(status_code=400, detail="Linked OAuth account is invalid")
-                return linked_user, linked_user.email, None
-
-            matched_user = None
-            matched_email = None
-            for email, _verified in normalized_candidates:
-                matched_user = session.query(User).filter(User.email == email).first()
-                if matched_user:
-                    matched_email = email
-                    break
-
-            if matched_user:
-                return matched_user, matched_email, None
-
-            preferred_email = normalized_candidates[0][0]
-            user, _verification_status, status_message, _created = self._get_or_create_user(
-                email=preferred_email,
+            user, matched_email, status_message = self._find_or_create_oauth_user(
                 session=session,
-                email_verified=True,
+                provider=provider,
+                provider_user_id=provider_user_id,
+                candidate_emails=candidate_emails,
                 source=source,
+                approved_upstream=approved_upstream,
             )
-            return user, preferred_email, status_message
+            if approved_upstream and user.verification_status == "pending":
+                user.verification_status = "verified"
+                user.verified_at = datetime.now(timezone.utc)
+                user.verified_by = SSO_APPROVER
+                session.commit()
+                session.refresh(user)
+                status_message = None
+                record_auth_event(
+                    event_type="user.sso_approve",
+                    outcome="success",
+                    actor_email=user.email,
+                    target_email=user.email,
+                    details={"source": source},
+                )
+            return user, matched_email, status_message
         finally:
             session.close()
+
+    def _find_or_create_oauth_user(
+        self,
+        session,
+        provider: str,
+        provider_user_id: str,
+        candidate_emails: list[tuple[str, bool]],
+        source: str,
+        approved_upstream: bool = False,
+    ) -> tuple[User, str, Optional[str]]:
+        """Find the user linked to this OAuth account, or matched by email, or create one."""
+        normalized_candidates = [
+            (normalize_email(email), verified)
+            for email, verified in candidate_emails
+            if email and verified
+        ]
+        if not normalized_candidates:
+            raise HTTPException(status_code=400, detail="No verified email available from OAuth provider")
+
+        existing_identity = (
+            session.query(OAuthIdentity)
+            .filter(
+                OAuthIdentity.provider == provider,
+                OAuthIdentity.provider_user_id == provider_user_id,
+            )
+            .first()
+        )
+        if existing_identity:
+            linked_user = (
+                session.query(User)
+                .filter(User.email == existing_identity.user_email)
+                .first()
+            )
+            if not linked_user:
+                raise HTTPException(status_code=400, detail="Linked OAuth account is invalid")
+            return linked_user, linked_user.email, None
+
+        matched_user = None
+        matched_email = None
+        for email, _verified in normalized_candidates:
+            matched_user = session.query(User).filter(User.email == email).first()
+            if matched_user:
+                matched_email = email
+                break
+
+        if matched_user:
+            return matched_user, matched_email, None
+
+        preferred_email = normalized_candidates[0][0]
+        user, _verification_status, status_message, _created = self._get_or_create_user(
+            email=preferred_email,
+            session=session,
+            email_verified=True,
+            source=source,
+            approved_upstream=approved_upstream,
+        )
+        return user, preferred_email, status_message
 
     def _finalize_oauth_login(
         self,
@@ -1737,12 +1975,15 @@ class WebAuthService(BaseService):
         provider_email: Optional[str],
         user_agent: Optional[str] = None,
         ip_address: Optional[str] = None,
+        keycloak_sid: Optional[str] = None,
+        approved_upstream: bool = False,
     ) -> dict:
         user, matched_email, status_message = self._resolve_oauth_user(
             provider=provider,
             provider_user_id=provider_user_id,
             candidate_emails=candidate_emails,
             source=f"{provider}_oauth",
+            approved_upstream=approved_upstream,
         )
 
         if user.verification_status == "verified":
@@ -1789,11 +2030,13 @@ class WebAuthService(BaseService):
             user=user,
             user_agent=user_agent,
             ip_address=ip_address,
+            keycloak_sid=keycloak_sid,
         )
         auth_payload["matched_email"] = matched_email
         self._send_sign_in_alert(
             user_email=user.email,
-            method=f"{provider.title()} SSO",
+            # Users know the Keycloak login as "ARTPARK".
+            method="ARTPARK SSO" if provider == "keycloak" else f"{provider.title()} SSO",
             ip_address=ip_address,
             user_agent=user_agent,
         )
@@ -1921,3 +2164,49 @@ class WebAuthService(BaseService):
             user_agent=user_agent,
             ip_address=ip_address,
         )
+
+    def complete_keycloak_oauth(
+        self,
+        code: str,
+        nonce: str,
+        user_agent: Optional[str] = None,
+        ip_address: Optional[str] = None,
+    ) -> dict:
+        """
+        Finish an ARTPARK (Keycloak) SSO login.
+
+        The email must be verified, and an existing DataIO account with that
+        email is reused. Keycloak has already approved the user, so DataIO's
+        email-domain approval is skipped: new users start verified and pending
+        users are verified. Rejected or suspended users stay blocked.
+
+        A user Keycloak has not approved yet gets a 403 with a "pending approval"
+        message (raised by `keycloak.exchange_code`).
+
+        The reply has `keycloak_refresh_token`. The router puts it in an HttpOnly
+        cookie, so DataIO can refresh and end the Keycloak session later.
+
+        The passkey set-up screen is skipped, so users coming from another
+        ARTPARK app land straight on the page they wanted.
+        """
+        login = keycloak.exchange_code(code, nonce)
+        claims = login.claims
+        email = normalize_email(claims.get("email") or "")
+        if not email or claims.get("email_verified") is not True:
+            raise HTTPException(status_code=400, detail="ARTPARK account must have a verified email")
+
+        result = self._finalize_oauth_login(
+            provider="keycloak",
+            provider_user_id=claims["sub"],
+            candidate_emails=[(email, True)],
+            provider_email=email,
+            user_agent=user_agent,
+            ip_address=ip_address,
+            keycloak_sid=claims.get("sid"),
+            # Keycloak only lets approved users in, so DataIO's email-domain check is skipped.
+            approved_upstream=True,
+        )
+        result["needs_passkey"] = False
+        if result.get("refresh_token") and login.refresh_token:
+            result["keycloak_refresh_token"] = login.refresh_token
+        return result

@@ -76,6 +76,12 @@ export default function LoginForm() {
         });
       });
 
+    // For example "Your ARTPARK session has ended", kept when a refresh was refused.
+    const loginNotice = api.takeLoginNotice();
+    if (loginNotice) {
+      setError(loginNotice);
+    }
+
     const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
     const oauthSuccess = hash.get('oauth') === 'success';
     const needsPasskey = hash.get('needs_passkey') === 'true';

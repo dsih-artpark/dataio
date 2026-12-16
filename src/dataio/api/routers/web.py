@@ -203,8 +203,28 @@ def set_refresh_cookie(response: Response, refresh_token: str) -> None:
     )
 
 
+# ARTPARK SSO only: Keycloak's refresh token, kept by the browser (not in the database).
+# Sent back on refresh (to ask Keycloak if the session may go on) and on logout
+# (to end the Keycloak session). HttpOnly, so page scripts cannot read it.
+KEYCLOAK_COOKIE_NAME = os.getenv("KEYCLOAK_COOKIE_NAME", "dataio_keycloak_refresh")
+
+
+def set_keycloak_cookie(response: Response, keycloak_refresh_token: str) -> None:
+    response.set_cookie(
+        key=KEYCLOAK_COOKIE_NAME,
+        value=keycloak_refresh_token,
+        httponly=True,
+        secure=os.getenv("COOKIE_SECURE", "false").lower() == "true",
+        samesite=os.getenv("COOKIE_SAMESITE", "lax"),
+        max_age=7 * 24 * 60 * 60,
+        path="/",
+    )
+
+
 def clear_refresh_cookie(response: Response) -> None:
+    """Clear the refresh cookie, and the ARTPARK one that only lives with it."""
     response.delete_cookie(key=REFRESH_COOKIE_NAME, path="/")
+    response.delete_cookie(key=KEYCLOAK_COOKIE_NAME, path="/")
 
 
 # =============================================================================
@@ -272,7 +292,7 @@ async def verify_login(
 
 
 @web_router.post("/auth/refresh", tags=["auth"])
-async def refresh_tokens(
+def refresh_tokens(
     body: RefreshRequest,
     request: Request,
     response: Response,
@@ -282,6 +302,9 @@ async def refresh_tokens(
     Refresh access token using refresh token.
 
     Returns new access token and refresh token.
+
+    A plain `def` on purpose: it may call Keycloak over the network, so FastAPI runs it
+    in a thread and other requests are not held up.
     """
     user_agent, ip_address = get_client_info(request)
     refresh_token = body.refresh_token or request.cookies.get(REFRESH_COOKIE_NAME)
@@ -291,14 +314,19 @@ async def refresh_tokens(
         refresh_token=refresh_token,
         user_agent=user_agent,
         ip_address=ip_address,
+        keycloak_refresh_token=request.cookies.get(KEYCLOAK_COOKIE_NAME),
     )
     if result.get("refresh_token"):
         set_refresh_cookie(response, result["refresh_token"])
-    return {k: v for k, v in result.items() if k != "refresh_token"}
+    if result.get("keycloak_refresh_token"):
+        set_keycloak_cookie(response, result["keycloak_refresh_token"])
+    return {
+        k: v for k, v in result.items() if k not in ("refresh_token", "keycloak_refresh_token")
+    }
 
 
 @web_router.post("/auth/logout", tags=["auth"])
-async def logout(
+def logout(
     body: Optional[LogoutRequest] = None,
     request: Request = None,
     response: Response = None,
@@ -311,6 +339,9 @@ async def logout(
     logout page). The browser opens it to log out of every ARTPARK app.
     The access token (if sent) is only used to find the session when the
     refresh cookie is missing.
+
+    A plain `def` on purpose: it may call Keycloak over the network, so FastAPI runs it
+    in a thread and other requests are not held up.
     """
     refresh_token = (body.refresh_token if body else None) or (
         request.cookies.get(REFRESH_COOKIE_NAME) if request else None
@@ -319,7 +350,11 @@ async def logout(
     access_token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else None
     result = {"logged_out": True}
     if refresh_token or access_token:
-        result = auth_service.logout(refresh_token, access_token=access_token)
+        result = auth_service.logout(
+            refresh_token,
+            access_token=access_token,
+            keycloak_refresh_token=request.cookies.get(KEYCLOAK_COOKIE_NAME) if request else None,
+        )
     if response:
         clear_refresh_cookie(response)
     return result
@@ -359,7 +394,7 @@ async def list_auth_sessions(
 
 
 @web_router.delete("/auth/sessions/{session_id}", tags=["auth"])
-async def revoke_auth_session(
+def revoke_auth_session(
     session_id: str,
     request: Request,
     response: Response,
@@ -369,14 +404,23 @@ async def revoke_auth_session(
     """
     Revoke one active browser session.
 
-    Requires authentication.
+    Requires authentication. Revoking this browser's own ARTPARK SSO session
+    also ends its Keycloak session.
+
+    A plain `def` on purpose: it may call Keycloak over the network, so FastAPI runs it
+    in a thread and other requests are not held up.
     """
     current_refresh_token = request.cookies.get(REFRESH_COOKIE_NAME)
     current_session = auth_service.list_sessions(
         user.email,
         current_refresh_token=current_refresh_token,
     )
-    result = auth_service.revoke_session_by_id(user.email, session_id)
+    result = auth_service.revoke_session_by_id(
+        user.email,
+        session_id,
+        current_refresh_token=current_refresh_token,
+        keycloak_refresh_token=request.cookies.get(KEYCLOAK_COOKIE_NAME),
+    )
     if any(session["id"] == session_id and session["current"] for session in current_session["sessions"]):
         clear_refresh_cookie(response)
     return result
@@ -525,7 +569,7 @@ def _keycloak_redirect(url: str) -> RedirectResponse:
 
 
 @web_router.get("/auth/oauth/{provider}/callback", tags=["auth"])
-async def oauth_callback(
+def oauth_callback(
     provider: str,
     request: Request,
     code: Optional[str] = None,
@@ -533,6 +577,12 @@ async def oauth_callback(
     error: Optional[str] = None,
     auth_service: WebAuthService = Depends(WebAuthService),
 ):
+    """
+    Finish an OAuth login (Google, GitHub or ARTPARK/Keycloak).
+
+    A plain `def` on purpose: it may call Keycloak over the network, so FastAPI runs it
+    in a thread and other requests are not held up.
+    """
     frontend_base = os.getenv('FRONTEND_URL', 'http://localhost:3000')
     expected_state = request.cookies.get(f"oauth_state_{provider}")
 
@@ -608,6 +658,8 @@ async def oauth_callback(
     _clear_oauth_cookies(response, provider)
     if result.get("refresh_token"):
         set_refresh_cookie(response, result["refresh_token"])
+    if result.get("keycloak_refresh_token"):
+        set_keycloak_cookie(response, result["keycloak_refresh_token"])
     return response
 
 

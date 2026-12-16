@@ -206,7 +206,8 @@ def test_new_login_puts_the_new_session_id_in_the_access_token(session_calls):
 
 
 def test_refresh_keeps_the_same_session_row(monkeypatch, session_calls):
-    row = SimpleNamespace(id=uuid.UUID(SESSION_ID), user_email=EMAIL, keycloak_sid="kc-1")
+    # A non-SSO row: the Keycloak check on refresh is covered in test_keycloak_sso.py.
+    row = SimpleNamespace(id=uuid.UUID(SESSION_ID), user_email=EMAIL, keycloak_sid=None)
     monkeypatch.setattr(service_module, "enforce_rate_limit", lambda *a, **k: None)
     monkeypatch.setattr(service_module, "validate_refresh_token", lambda token: row)
     monkeypatch.setattr(service_module, "DBSession", lambda: FakeDB(make_user(), None))

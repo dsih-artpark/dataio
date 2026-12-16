@@ -37,7 +37,8 @@ from keycloak.exceptions import KeycloakConnectionError, KeycloakError
 logger = logging.getLogger(__name__)
 
 KEYCLOAK_URL = os.getenv("KEYCLOAK_URL", "").rstrip("/")
-KEYCLOAK_REALM = os.getenv("KEYCLOAK_REALM", "artpark")
+# ARTPARK realms: "artpark-labs" (production) and "artpark-labs-staging" (staging).
+KEYCLOAK_REALM = os.getenv("KEYCLOAK_REALM", "artpark-labs")
 KEYCLOAK_CLIENT_ID = os.getenv("KEYCLOAK_CLIENT_ID", "dataio")
 KEYCLOAK_CLIENT_SECRET = os.getenv("KEYCLOAK_CLIENT_SECRET")
 KEYCLOAK_REDIRECT_URI = os.getenv(

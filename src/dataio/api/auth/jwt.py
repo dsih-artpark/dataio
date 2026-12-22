@@ -603,6 +603,53 @@ def validate_refresh_token(refresh_token: str) -> Optional[Session]:
         return None
 
 
+# Why a refresh token was refused (see `explain_refresh_failure`).
+REFRESH_INVALID = "invalid"
+REFRESH_REVOKED = "revoked"
+REFRESH_SUPERSEDED = "superseded"
+
+
+def explain_refresh_failure(refresh_token: Optional[str]) -> tuple[str, Optional[Session]]:
+    """
+    Say why `validate_refresh_token` refused a token. Never used to let anyone in.
+
+    Returns (reason, session row or None):
+    - REFRESH_INVALID: no token, bad signature, expired, or not a refresh token.
+    - REFRESH_REVOKED: its session was ended (logout, admin, ARTPARK logout).
+      The row is returned, so the caller can see how the user logged in.
+    - REFRESH_SUPERSEDED: a real, unexpired token that no session holds any
+      more. Most often another tab refreshed with the same cookie a moment
+      earlier, so the browser now has a newer cookie and may try again.
+    """
+    try:
+        payload = verify_token(refresh_token) if refresh_token else None
+    except AuthenticationError:
+        payload = None
+    if not payload or payload.type != "refresh" or not payload.jti:
+        return REFRESH_INVALID, None
+
+    db = DBSession()
+    try:
+        row = (
+            db.query(Session)
+            .filter(
+                (Session.refresh_token_jti_hash == hash_refresh_token_jti(payload.jti))
+                | (Session.refresh_token == refresh_token)
+            )
+            .first()
+        )
+        if row is None:
+            return REFRESH_SUPERSEDED, None
+        db.expunge(row)
+    finally:
+        db.close()
+    if row.revoked_at is not None:
+        return REFRESH_REVOKED, row
+    # Not revoked, and the token itself has not expired (checked above): it was
+    # renewed by another request between the two reads.
+    return REFRESH_SUPERSEDED, row
+
+
 def get_current_session(refresh_token: Optional[str]) -> Optional[Session]:
     """Return the active session represented by the refresh token, if any."""
     if not refresh_token:

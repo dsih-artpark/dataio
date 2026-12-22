@@ -39,6 +39,7 @@ from dataio.api.auth.jwt import (
     create_access_token,
     create_refresh_token,
     create_session,
+    explain_refresh_failure,
     find_session_for_logout,
     get_current_session,
     revoke_session,
@@ -47,6 +48,8 @@ from dataio.api.auth.jwt import (
     revoke_sessions_by_keycloak_sid,
     renew_session,
     validate_refresh_token,
+    REFRESH_REVOKED,
+    REFRESH_SUPERSEDED,
 )
 from dataio.api.auth.passkey import (
     get_registration_options,
@@ -85,6 +88,14 @@ SSO_APPROVER = "artpark-sso"
 ARTPARK_SESSION_ENDED = {
     "code": "artpark_session_ended",
     "message": "Your ARTPARK session has ended. Please log in again.",
+}
+
+# 401 reply when a refresh token was replaced a moment ago, most often by another
+# tab refreshing with the same cookie. Only this reply is worth one retry in the
+# browser, which by then has the newer cookie (web/src/lib/api.ts).
+REFRESH_SUPERSEDED_DETAIL = {
+    "code": "refresh_superseded",
+    "message": "Invalid or expired refresh token",
 }
 
 logger = logging.getLogger(__name__)
@@ -150,8 +161,10 @@ class WebAuthService(BaseService):
                 keycloak_sid=keycloak_sid,
             ).id
         elif not renew_session(session_id, refresh_jti, expires_at, previous_refresh_token):
-            # Logged out, revoked, or already renewed by another request at the same time.
-            raise HTTPException(status_code=401, detail="Invalid or expired refresh token")
+            # Most often renewed by another request at the same time. The browser
+            # may retry once with the newer cookie; a logged-out session then gets
+            # the plain refusal.
+            raise HTTPException(status_code=401, detail=REFRESH_SUPERSEDED_DETAIL)
         access_token = create_access_token(user.email, session_id=str(session_id))
         return {
             "access_token": access_token,
@@ -521,13 +534,20 @@ class WebAuthService(BaseService):
         # Validate refresh token
         db_session = validate_refresh_token(refresh_token)
         if not db_session:
+            why, ended = explain_refresh_failure(refresh_token)
             record_auth_event(
                 event_type="token.refresh",
                 outcome="failed",
                 ip_address=ip_address,
                 user_agent=user_agent,
-                details={"reason": "invalid_refresh_token"},
+                details={"reason": "invalid_refresh_token", "why": why},
             )
+            if why == REFRESH_REVOKED and ended is not None and ended.keycloak_sid:
+                # Ended from ARTPARK (for example logout on another ARTPARK app):
+                # say so, like a refusal from Keycloak at refresh time.
+                raise HTTPException(status_code=401, detail=ARTPARK_SESSION_ENDED)
+            if why == REFRESH_SUPERSEDED:
+                raise HTTPException(status_code=401, detail=REFRESH_SUPERSEDED_DETAIL)
             raise HTTPException(
                 status_code=401,
                 detail="Invalid or expired refresh token"
@@ -663,28 +683,32 @@ class WebAuthService(BaseService):
             return {"logged_out": True, "logout_url": keycloak.logout_url()}
         return {"logged_out": True}
 
-    def has_active_keycloak_session(self, refresh_token: Optional[str]) -> bool:
+    def end_browser_session(self, refresh_token: Optional[str], reason: str) -> None:
         """
-        True if the refresh token belongs to an active ARTPARK SSO session whose
-        user may still log in.
+        End the DataIO session whose refresh token this browser sent, around an ARTPARK login.
 
-        Used by the silent ARTPARK link to skip Keycloak. A session from another
-        login method (OTP, passkey, Google, GitHub) does not count: it may be a
-        different person on a shared machine, so Keycloak must be asked instead.
+        Used when:
+        - the ARTPARK login failed ("artpark_login_failed"): the browser may hold
+          another person's session (OTP, passkey, Google, GitHub or an old
+          ARTPARK one). Showing nobody is safer than showing the wrong person.
+        - the ARTPARK login worked ("replaced_by_artpark_login"): the new session
+          takes over this browser. Without this, every silent link from another
+          ARTPARK app would leave one more active session behind.
+
+        Only the DataIO session ends: the Keycloak session is not touched.
+        Never raises: the login redirect must still happen.
         """
-        current = get_current_session(refresh_token)
-        if not current or not current.keycloak_sid:
-            return False
-        session = DBSession()
+        if not refresh_token:
+            return
         try:
-            user = session.query(User).filter(User.email == current.user_email).first()
-            return bool(
-                user
-                and getattr(user, "verification_status", "verified") == "verified"
-                and not get_auth_block_reason(user)
-            )
-        finally:
-            session.close()
+            if revoke_session(refresh_token):
+                record_auth_event(
+                    event_type="session.revoke",
+                    outcome="success",
+                    details={"reason": reason},
+                )
+        except Exception:
+            self.logger.exception("Could not end the browser's session (%s)", reason)
 
     def logout_keycloak_session(self, keycloak_sid: str) -> dict:
         """

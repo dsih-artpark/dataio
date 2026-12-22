@@ -203,6 +203,23 @@ def _is_user_not_approved(exc: KeycloakError) -> bool:
     return any(hint in description for hint in _NOT_APPROVED_HINTS)
 
 
+def _is_session_ended(exc: KeycloakError) -> bool:
+    """
+    True only when Keycloak says the user's session or token is no longer valid:
+    HTTP 400 with `invalid_grant` (logged out, expired, user disabled).
+
+    Any other refusal (401 wrong client secret, 403, 404 wrong realm or URL,
+    429 rate limit) is a set-up or network problem, not the user's session.
+    """
+    if exc.response_code != 400:
+        return False
+    try:
+        body = json.loads(exc.response_body or b"{}")
+    except (ValueError, TypeError):
+        return False
+    return isinstance(body, dict) and body.get("error") == "invalid_grant"
+
+
 def _is_keycloak_down(exc: KeycloakError) -> bool:
     """True when the error says nothing about the user: Keycloak unreachable or failing."""
     return isinstance(exc, KeycloakConnectionError) or (exc.response_code or 0) >= 500
@@ -312,17 +329,26 @@ def refresh(refresh_token: str, expected_sid: Optional[str] = None) -> str:
     from another login cannot keep this DataIO session alive.
 
     Raises:
-        KeycloakSessionEnded: Keycloak refused (logged out, disabled, expired).
+        KeycloakSessionEnded: Keycloak said `invalid_grant` (logged out, disabled, expired).
         KeycloakSessionMismatch: The token belongs to another Keycloak session.
-        KeycloakUnavailable: Keycloak could not be reached or failed.
+        KeycloakUnavailable: Keycloak could not be reached, failed, or refused for
+            a reason that is not about the user (for example a wrong client secret).
     """
     try:
         tokens = _client().refresh_token(refresh_token)
     except KeycloakError as exc:
-        if _is_keycloak_down(exc):
-            raise KeycloakUnavailable(type(exc).__name__) from exc
-        _warn_if_not_user_error(exc, "refresh a session")
-        raise KeycloakSessionEnded(f"HTTP {exc.response_code}") from exc
+        if _is_session_ended(exc):
+            raise KeycloakSessionEnded(f"HTTP {exc.response_code}") from exc
+        if not _is_keycloak_down(exc):
+            # A set-up problem must not log every ARTPARK user out: keep the
+            # session going, but leave a trace in the logs.
+            logger.warning(
+                "Keycloak refused to refresh a session with HTTP %s; check the DataIO "
+                "client set-up (KEYCLOAK_URL, KEYCLOAK_REALM, KEYCLOAK_CLIENT_ID, "
+                "KEYCLOAK_CLIENT_SECRET)",
+                exc.response_code,
+            )
+        raise KeycloakUnavailable(f"HTTP {exc.response_code}") from exc
     except (TypeError, ValueError) as exc:
         raise KeycloakUnavailable("unexpected reply") from exc
     if not isinstance(tokens, dict):

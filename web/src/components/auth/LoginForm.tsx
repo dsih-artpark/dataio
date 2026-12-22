@@ -48,6 +48,21 @@ function PasskeyIcon() {
   );
 }
 
+
+// Codes the server puts in `#error=` when an ARTPARK login could not finish
+// (src/dataio/api/routers/web.py, _LOGIN_ERROR_CODES). Unknown codes get the
+// last, general message.
+const ARTPARK_LOGIN_ERRORS: Record<string, string> = {
+  artpark_pending_approval:
+    'Your ARTPARK account is pending approval. You will get an email once it is approved.',
+  account_pending: 'Your account is pending administrator approval.',
+  account_suspended: 'This account has been suspended. Please contact an administrator.',
+  account_rejected: 'Your account approval request was rejected. Please contact support.',
+  group_account: 'Groups cannot sign in to the web application',
+  artpark_email_unverified: 'ARTPARK account must have a verified email',
+  artpark_login_failed: 'ARTPARK login failed. Please try again.',
+};
+
 export default function LoginForm() {
   const [step, setStep] = useState<LoginStep>('email');
   const [email, setEmail] = useState('');
@@ -96,7 +111,12 @@ export default function LoginForm() {
     }
 
     if (oauthError) {
-      setError(oauthError);
+      // Only our own text is shown: a crafted link cannot put its words here.
+      setError(
+        Object.prototype.hasOwnProperty.call(ARTPARK_LOGIN_ERRORS, oauthError)
+          ? ARTPARK_LOGIN_ERRORS[oauthError]
+          : ARTPARK_LOGIN_ERRORS.artpark_login_failed
+      );
       window.history.replaceState({}, document.title, '/login');
       return;
     }

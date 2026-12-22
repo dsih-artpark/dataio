@@ -59,6 +59,7 @@ app = importlib.import_module("dataio.api").app
 web = importlib.import_module("dataio.api.routers.web")
 keycloak = importlib.import_module("dataio.api.auth.keycloak")
 auth_service_module = importlib.import_module("dataio.api.services.web_auth_service")
+jwt_module = importlib.import_module("dataio.api.auth.jwt")
 WebAuthService = web.WebAuthService
 
 client = TestClient(app)
@@ -336,9 +337,8 @@ def test_refresh_returns_new_tokens(fake_kc):
     [
         keycloak_error(400, "invalid_grant", "Session not active"),
         keycloak_error(400, "invalid_grant", "User disabled"),
-        keycloak_error(401, "unauthorized_client"),
     ],
-    ids=["logged-out", "user-disabled", "unauthorized"],
+    ids=["logged-out", "user-disabled"],
 )
 def test_refresh_refused_means_session_ended(fake_kc, reply):
     fake_kc.refresh_reply = reply
@@ -354,8 +354,18 @@ def test_refresh_refused_means_session_ended(fake_kc, reply):
         {"access_token": "no-refresh-token"},
         TypeError("Unexpected response type"),
         b"<html>maintenance</html>",
+        keycloak_error(401, "unauthorized_client", "Invalid client secret"),
+        keycloak_error(403, "forbidden"),
+        keycloak_error(404, "not_found"),
+        keycloak_error(429, "too_many_requests"),
+        keycloak_error(400, "invalid_request"),
+        KeycloakPostError(error_message=b"oops", response_code=400, response_body=b"<html>proxy</html>"),
     ],
-    ids=["unreachable", "keycloak-503", "no-refresh-token", "odd-reply", "not-json"],
+    ids=[
+        "unreachable", "keycloak-503", "no-refresh-token", "odd-reply", "not-json",
+        "wrong-client-secret", "forbidden", "wrong-realm-or-url", "rate-limited",
+        "400-not-invalid-grant", "400-not-json",
+    ],
 )
 def test_refresh_keycloak_trouble_is_unavailable(fake_kc, reply):
     fake_kc.refresh_reply = reply
@@ -405,7 +415,7 @@ def test_refresh_without_any_session_id_is_not_refused(fake_kc, caplog):
 def test_refresh_refused_for_a_setup_problem_is_logged(fake_kc, caplog):
     fake_kc.refresh_reply = keycloak_error(401, "unauthorized_client")
     with caplog.at_level(logging.WARNING, logger=keycloak.__name__):
-        with pytest.raises(keycloak.KeycloakSessionEnded):
+        with pytest.raises(keycloak.KeycloakUnavailable):
             keycloak.refresh("kc-refresh-1")
     assert "HTTP 401" in caplog.text
 
@@ -586,6 +596,24 @@ def test_logout_keycloak_session_revokes_by_sid(monkeypatch):
     assert revoked == ["kc-session-1"]
 
 
+def test_end_browser_session_revokes_and_records_the_reason(monkeypatch):
+    revoked, events = [], []
+    monkeypatch.setattr(auth_service_module, "revoke_session", lambda token: revoked.append(token) or True)
+    monkeypatch.setattr(auth_service_module, "record_auth_event", lambda **kw: events.append(kw))
+    bare_service().end_browser_session("old-session", reason="replaced_by_artpark_login")
+    assert revoked == ["old-session"]
+    assert events[0]["details"] == {"reason": "replaced_by_artpark_login"}
+
+
+def test_end_browser_session_never_raises(monkeypatch):
+    def broken(token):
+        raise RuntimeError("database down")
+
+    monkeypatch.setattr(auth_service_module, "revoke_session", broken)
+    bare_service().end_browser_session("old-session", reason="artpark_login_failed")
+    bare_service().end_browser_session(None, reason="artpark_login_failed")
+
+
 def test_logout_ends_keycloak_session_from_the_server(monkeypatch, fake_kc):
     monkeypatch.setattr(
         auth_service_module, "find_session_for_logout", lambda refresh, access=None: FakeSession("kc-session-1")
@@ -657,9 +685,9 @@ class RefreshHarness:
 
         monkeypatch.setattr(auth_service_module, "renew_session", renew)
 
-    def run(self, keycloak_cookie="kc-refresh-1"):
+    def run(self, keycloak_cookie="kc-refresh-1", **kwargs):
         return bare_service().refresh_tokens(
-            "dataio-refresh-token", keycloak_refresh_token=keycloak_cookie
+            "dataio-refresh-token", keycloak_refresh_token=keycloak_cookie, **kwargs
         )
 
 
@@ -727,6 +755,65 @@ def test_refresh_of_otp_session_does_not_call_keycloak(monkeypatch, fake_kc):
     assert result["access_token"]
     assert fake_kc.calls == []
     assert "keycloak_refresh_token" not in result
+
+
+def test_refresh_keeps_session_when_keycloak_refuses_for_a_setup_problem(monkeypatch, fake_kc):
+    # A wrong client secret must not log every ARTPARK user out.
+    fake_kc.refresh_reply = keycloak_error(401, "unauthorized_client", "Invalid client secret")
+    harness = RefreshHarness(monkeypatch, FakeSession("kc-session-1"))
+    result = harness.run()
+    assert result["access_token"]
+    assert harness.revoked == []
+
+
+def test_refresh_that_lost_a_race_says_so(monkeypatch, fake_kc):
+    harness = RefreshHarness(monkeypatch, FakeSession(None))
+    monkeypatch.setattr(auth_service_module, "renew_session", lambda *a, **k: False)
+    with pytest.raises(HTTPException) as exc:
+        harness.run(keycloak_cookie=None)
+    assert exc.value.status_code == 401
+    assert exc.value.detail["code"] == "refresh_superseded"
+
+
+class RefusedRefresh:
+    """Runs `refresh_tokens` for a token `validate_refresh_token` refuses."""
+
+    def __init__(self, monkeypatch, why, row=None):
+        self.events = []
+        monkeypatch.setattr(auth_service_module, "enforce_rate_limit", lambda *a, **k: None)
+        monkeypatch.setattr(auth_service_module, "validate_refresh_token", lambda token: None)
+        monkeypatch.setattr(auth_service_module, "explain_refresh_failure", lambda token: (why, row))
+        monkeypatch.setattr(auth_service_module, "record_auth_event", lambda **kw: self.events.append(kw))
+
+    def run(self):
+        with pytest.raises(HTTPException) as exc:
+            bare_service().refresh_tokens("old-refresh-token")
+        assert exc.value.status_code == 401
+        return exc.value.detail
+
+
+def test_refresh_of_sso_session_ended_by_artpark_logout_says_artpark(monkeypatch):
+    # The back-channel logout revoked the row; the user should hear why.
+    refused = RefusedRefresh(
+        monkeypatch, jwt_module.REFRESH_REVOKED, FakeSession("kc-session-1", revoked_at="now")
+    )
+    assert refused.run() == auth_service_module.ARTPARK_SESSION_ENDED
+    assert refused.events[-1]["details"]["why"] == "revoked"
+
+
+def test_refresh_of_revoked_otp_session_gets_the_plain_message(monkeypatch):
+    refused = RefusedRefresh(monkeypatch, jwt_module.REFRESH_REVOKED, FakeSession(None, revoked_at="now"))
+    assert refused.run() == "Invalid or expired refresh token"
+
+
+def test_refresh_with_a_replaced_token_says_superseded(monkeypatch):
+    refused = RefusedRefresh(monkeypatch, jwt_module.REFRESH_SUPERSEDED)
+    assert refused.run()["code"] == "refresh_superseded"
+
+
+def test_refresh_with_a_bad_token_gets_the_plain_message(monkeypatch):
+    refused = RefusedRefresh(monkeypatch, jwt_module.REFRESH_INVALID)
+    assert refused.run() == "Invalid or expired refresh token"
 
 
 # --- SSO approval (Keycloak approves, DataIO domain rule skipped) ---------
@@ -852,13 +939,9 @@ def test_sso_login_keeps_suspended_user_blocked(monkeypatch):
 
 
 class StartStub:
-    def __init__(self, sso_session=False):
+    def __init__(self):
         self.calls = []
-        self.sso_session = sso_session
         self.nonces = []
-
-    def has_active_keycloak_session(self, refresh_token):
-        return bool(refresh_token) and self.sso_session
 
     def get_oauth_authorize_url(self, provider, state, silent=False, nonce=None):
         self.calls.append({"provider": provider, "silent": silent})
@@ -871,23 +954,10 @@ def use_stub(stub):
     return stub
 
 
-def test_silent_start_when_logged_in_goes_straight_to_the_page():
-    stub = use_stub(StartStub(sso_session=True))
-    client.cookies.set(web.REFRESH_COOKIE_NAME, "refresh-token")
-
-    response = client.get(
-        "/api/v1/web/auth/oauth/keycloak/start?silent=1&next=%2Fdataset%3Fid%3D7",
-        follow_redirects=False,
-    )
-
-    assert response.status_code == 302
-    assert response.headers["location"] == f"{FRONTEND}/dataset?id=7&login=oauth"
-    assert stub.calls == []
-
-
-def test_silent_start_with_a_non_sso_session_still_asks_keycloak():
-    # An OTP/Google/GitHub session may be another person on a shared machine.
-    stub = use_stub(StartStub(sso_session=False))
+def test_silent_start_with_any_session_still_asks_keycloak():
+    # Only Keycloak knows who is logged in to ARTPARK now. An old DataIO session
+    # (ARTPARK or not) may be another person, or a Keycloak session that ended.
+    stub = use_stub(StartStub())
     client.cookies.set(web.REFRESH_COOKIE_NAME, "refresh-token")
     response = client.get("/api/v1/web/auth/oauth/keycloak/start?silent=1", follow_redirects=False)
     assert response.headers["location"] == "https://keycloak.test/login"
@@ -918,14 +988,14 @@ def test_normal_start_is_not_silent():
 
 @pytest.mark.parametrize("bad_next", ["//evil.test/x", "https://evil.test/", "/\\evil.test", "datasets"])
 def test_start_replaces_unsafe_next(bad_next):
-    use_stub(StartStub(sso_session=True))
-    client.cookies.set(web.REFRESH_COOKIE_NAME, "refresh-token")
+    use_stub(StartStub())
     response = client.get(
         "/api/v1/web/auth/oauth/keycloak/start",
         params={"silent": "1", "next": bad_next},
         follow_redirects=False,
     )
-    assert response.headers["location"] == f"{FRONTEND}/datasets?login=oauth"
+    next_cookie = [c for c in response.headers.get_list("set-cookie") if c.startswith("oauth_next_keycloak=")]
+    assert next_cookie and next_cookie[0].startswith('oauth_next_keycloak="/datasets";')
 
 
 @pytest.mark.parametrize(
@@ -950,6 +1020,12 @@ class CallbackStub:
         self.result = result
         self.error = error
         self.calls = 0
+        self.ended = []
+        self.end_reasons = []
+
+    def end_browser_session(self, refresh_token, reason):
+        self.ended.append(refresh_token)
+        self.end_reasons.append(reason)
 
     def complete_keycloak_oauth(self, code, nonce, user_agent=None, ip_address=None):
         self.calls += 1
@@ -965,19 +1041,82 @@ def start_trip(next_page="/dataset?id=7"):
     client.cookies.set("oauth_nonce_keycloak", "nonce-1")
 
 
+def set_cookies(response) -> list[str]:
+    return response.headers.get_list("set-cookie")
+
+
+def cleared(response, name) -> bool:
+    return any(c.startswith(f"{name}=") and "max-age=0" in c.lower() for c in set_cookies(response))
+
+
 @pytest.mark.parametrize(
     "query",
-    ["error=login_required&state=state-1", "state=state-1", "code=c-1&state=wrong", "code=c-1"],
-    ids=["silent-failed", "no-code", "wrong-state", "no-state"],
+    ["error=access_denied&state=state-1", "state=state-1"],
+    ids=["cancelled", "no-code"],
 )
-def test_callback_problems_open_the_wanted_page_logged_out(query):
+def test_callback_cancelled_opens_the_wanted_page_and_keeps_the_session(query):
     stub = use_stub(CallbackStub())
     start_trip()
+    client.cookies.set(web.REFRESH_COOKIE_NAME, "someones-session")
     response = client.get(f"/api/v1/web/auth/oauth/keycloak/callback?{query}", follow_redirects=False)
     assert response.status_code == 302
     assert response.headers["location"] == f"{FRONTEND}/dataset?id=7"
     assert stub.calls == 0
-    assert web.REFRESH_COOKIE_NAME not in response.headers.get("set-cookie", "")
+    assert stub.ended == []
+    assert not cleared(response, web.REFRESH_COOKIE_NAME)
+
+
+def test_callback_success_ends_the_session_this_browser_had():
+    # A silent link from another ARTPARK app logs in again each time. The old
+    # DataIO session must end, or one more active session is left per click.
+    stub = use_stub(CallbackStub(result={"access_token": "a", "refresh_token": "new-r", "needs_passkey": False}))
+    start_trip()
+    client.cookies.set(web.REFRESH_COOKIE_NAME, "old-session")
+    response = client.get("/api/v1/web/auth/oauth/keycloak/callback?code=c-1&state=state-1", follow_redirects=False)
+    assert stub.ended == ["old-session"]
+    assert stub.end_reasons == ["replaced_by_artpark_login"]
+    assert f"{web.REFRESH_COOKIE_NAME}=new-r" in response.headers.get("set-cookie", "")
+
+
+def test_callback_without_a_new_session_keeps_the_old_one():
+    # No new session (for example a pending result): nothing takes over, so nothing ends.
+    stub = use_stub(CallbackStub(result={"verification_status": "pending", "needs_passkey": False}))
+    start_trip()
+    client.cookies.set(web.REFRESH_COOKIE_NAME, "old-session")
+    client.get("/api/v1/web/auth/oauth/keycloak/callback?code=c-1&state=state-1", follow_redirects=False)
+    assert stub.ended == []
+
+
+@pytest.mark.parametrize("error", ["login_required", "interaction_required"])
+def test_failed_silent_login_ends_the_session_in_this_browser(error):
+    # The browser may hold another person's session: show nobody instead.
+    stub = use_stub(CallbackStub())
+    start_trip()
+    client.cookies.set(web.REFRESH_COOKIE_NAME, "otp-session-of-someone-else")
+    response = client.get(
+        f"/api/v1/web/auth/oauth/keycloak/callback?error={error}&state=state-1", follow_redirects=False
+    )
+    assert response.headers["location"] == f"{FRONTEND}/dataset?id=7&login=oauth"
+    assert stub.ended == ["otp-session-of-someone-else"]
+    assert cleared(response, web.REFRESH_COOKIE_NAME)
+    assert cleared(response, web.KEYCLOAK_COOKIE_NAME)
+    assert stub.calls == 0
+
+
+@pytest.mark.parametrize("query", ["code=c-1&state=tab-a-state", "code=c-1", "error=login_required&state=x"],
+                         ids=["other-tabs-state", "no-state", "silent-error-wrong-state"])
+def test_callback_for_another_login_trip_leaves_everything_alone(query):
+    # Two tabs: tab B's start replaced the state cookie, so tab A's callback does
+    # not match. Tab B's login cookies and the session must survive.
+    stub = use_stub(CallbackStub())
+    start_trip()
+    client.cookies.set(web.REFRESH_COOKIE_NAME, "someones-session")
+    response = client.get(f"/api/v1/web/auth/oauth/keycloak/callback?{query}", follow_redirects=False)
+    assert response.status_code == 302
+    assert response.headers["location"] == f"{FRONTEND}/datasets"
+    assert set_cookies(response) == []
+    assert stub.calls == 0
+    assert stub.ended == []
 
 
 def test_callback_success_logs_in_and_opens_the_page():
@@ -1010,13 +1149,30 @@ def test_callback_pending_user_sees_the_pending_message():
     assert "verification_status=pending" in response.headers["location"]
 
 
-def test_callback_service_error_shows_reason_on_login_page():
-    use_stub(CallbackStub(error=HTTPException(status_code=403, detail="Account suspended")))
+@pytest.mark.parametrize(
+    "detail, code",
+    [
+        (keycloak.PENDING_APPROVAL, "artpark_pending_approval"),
+        ("This account has been suspended. Please contact an administrator.", "account_suspended"),
+        ("Your account approval request was rejected. Please contact support.", "account_rejected"),
+        ("ARTPARK account must have a verified email", "artpark_email_unverified"),
+        ("Some text we never planned for", "artpark_login_failed"),
+        ({"code": "x"}, "artpark_login_failed"),
+    ],
+    ids=["pending", "suspended", "rejected", "email-unverified", "unknown-text", "not-text"],
+)
+def test_callback_service_error_sends_a_code_to_the_login_page(detail, code):
+    # Only a code goes in the link; the login page has its own text for each.
+    stub = use_stub(CallbackStub(error=HTTPException(status_code=403, detail=detail)))
     start_trip()
+    client.cookies.set(web.REFRESH_COOKIE_NAME, "someone-elses-session")
     response = client.get("/api/v1/web/auth/oauth/keycloak/callback?code=c-1&state=state-1", follow_redirects=False)
     assert response.headers["location"] == (
-        f"{FRONTEND}/login#" + urlencode({"error": "Account suspended", "next": "/dataset?id=7"})
+        f"{FRONTEND}/login?login=oauth#" + urlencode({"error": code, "next": "/dataset?id=7"})
     )
+    # Whoever was logged in before must not stay logged in.
+    assert stub.ended == ["someone-elses-session"]
+    assert cleared(response, web.REFRESH_COOKIE_NAME)
 
 
 def test_callback_unexpected_error_goes_to_login_page_not_500():
@@ -1025,8 +1181,19 @@ def test_callback_unexpected_error_goes_to_login_page_not_500():
     response = client.get("/api/v1/web/auth/oauth/keycloak/callback?code=c-1&state=state-1", follow_redirects=False)
     assert response.status_code == 302
     assert response.headers["location"] == (
-        f"{FRONTEND}/login#" + urlencode({"error": "ARTPARK login failed", "next": "/dataset?id=7"})
+        f"{FRONTEND}/login?login=oauth#" + urlencode({"error": "artpark_login_failed", "next": "/dataset?id=7"})
     )
+    assert cleared(response, web.REFRESH_COOKIE_NAME)
+
+
+def test_every_login_error_code_has_a_message_on_the_login_page():
+    from pathlib import Path
+
+    login_form = (
+        Path(__file__).resolve().parents[4] / "web/src/components/auth/LoginForm.tsx"
+    ).read_text()
+    for code in [*web._LOGIN_ERROR_CODES.values(), web.LOGIN_ERROR_FALLBACK]:
+        assert f"{code}:" in login_form, code
 
 
 def test_callback_without_nonce_cookie_opens_the_page_logged_out():

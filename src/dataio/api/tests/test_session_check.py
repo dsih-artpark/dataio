@@ -17,7 +17,7 @@ Covers:
 - a refresh that loses a race with logout gives 401,
 - a refresh only renews the row if it still holds the old refresh token,
 - logout finds the session even when it is expired or the cookie is missing,
-- the silent ARTPARK shortcut only counts active ARTPARK sessions of allowed users.
+- a refused refresh is explained as invalid, revoked or superseded (lost a race).
 """
 
 from __future__ import annotations
@@ -311,24 +311,43 @@ def test_logout_lookup_ignores_bad_tokens(monkeypatch, refresh, access):
     assert jwt_module.find_session_for_logout(refresh, access) is None
 
 
-# --- Silent ARTPARK shortcut ----------------------------------------------
+# --- Why a refresh was refused ----------------------------------------------
 
 
 @pytest.mark.parametrize(
-    "row, user_status, block_reason, expected",
+    "row, expected",
     [
-        (None, "verified", None, False),
-        (SimpleNamespace(keycloak_sid=None, user_email=EMAIL), "verified", None, False),
-        (SimpleNamespace(keycloak_sid="kc-1", user_email=EMAIL), "verified", "Account suspended", False),
-        (SimpleNamespace(keycloak_sid="kc-1", user_email=EMAIL), "pending", None, False),
-        (SimpleNamespace(keycloak_sid="kc-1", user_email=EMAIL), "verified", None, True),
+        (None, jwt_module.REFRESH_SUPERSEDED),
+        (SimpleNamespace(revoked_at="now", keycloak_sid="kc-1"), jwt_module.REFRESH_REVOKED),
+        (SimpleNamespace(revoked_at=None, keycloak_sid=None), jwt_module.REFRESH_SUPERSEDED),
     ],
-    ids=["no-session", "non-sso-session", "blocked-user", "pending-user", "active-sso-session"],
+    ids=["no-row-holds-it", "revoked", "renewed-meanwhile"],
 )
-def test_silent_shortcut_only_for_active_sso_sessions(monkeypatch, row, user_status, block_reason, expected):
-    user = make_user()
-    user.verification_status = user_status
-    monkeypatch.setattr(service_module, "get_current_session", lambda token: row)
-    monkeypatch.setattr(service_module, "DBSession", lambda: FakeDB(user, None))
-    monkeypatch.setattr(service_module, "get_auth_block_reason", lambda u: block_reason)
-    assert bare_service().has_active_keycloak_session("refresh-token") is expected
+def test_explain_refresh_failure_for_a_real_token(monkeypatch, row, expected):
+    monkeypatch.setattr(jwt_module, "DBSession", lambda: FakeDB(make_user(), row))
+    token, _, _ = jwt_module.create_refresh_token(EMAIL)
+    why, found = jwt_module.explain_refresh_failure(token)
+    assert why == expected
+    assert found is row
+
+
+def test_explain_refresh_failure_for_an_expired_token(monkeypatch):
+    monkeypatch.setattr(jwt_module, "DBSession", lambda: pytest.fail("no database call expected"))
+    expired = jwt_module.jwt.encode(
+        {"sub": EMAIL, "exp": 1, "type": "refresh", "jti": "j-1"},
+        jwt_module.JWT_SECRET_KEY,
+        algorithm=jwt_module.JWT_ALGORITHM,
+    )
+    assert jwt_module.explain_refresh_failure(expired) == (jwt_module.REFRESH_INVALID, None)
+
+
+@pytest.mark.parametrize("token", [None, "", "garbage"])
+def test_explain_refresh_failure_for_no_or_bad_token(monkeypatch, token):
+    monkeypatch.setattr(jwt_module, "DBSession", lambda: pytest.fail("no database call expected"))
+    assert jwt_module.explain_refresh_failure(token) == (jwt_module.REFRESH_INVALID, None)
+
+
+def test_explain_refresh_failure_for_an_access_token(monkeypatch):
+    monkeypatch.setattr(jwt_module, "DBSession", lambda: pytest.fail("no database call expected"))
+    access = jwt_module.create_access_token(EMAIL, session_id=SESSION_ID)
+    assert jwt_module.explain_refresh_failure(access) == (jwt_module.REFRESH_INVALID, None)

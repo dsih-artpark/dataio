@@ -58,6 +58,9 @@ interface ApiError {
 const LOGIN_NOTICE_KEY = 'login_notice';
 // The server's 401 `detail.code` when Keycloak ended an ARTPARK SSO session.
 const ARTPARK_SESSION_ENDED = 'artpark_session_ended';
+// The server's 401 `detail.code` when the refresh cookie was replaced a moment
+// ago, most often by another tab refreshing at the same time.
+const REFRESH_SUPERSEDED = 'refresh_superseded';
 
 export class ApiRequestError extends Error {
   detailData?: unknown;
@@ -255,13 +258,16 @@ class ApiClient {
       let response = await send();
 
       // Another tab may have refreshed with the same cookie a moment earlier.
-      // The server lets only one of them win, so wait briefly and try once more
-      // with the new cookie that tab received. Not when the ARTPARK session has
-      // ended: the server has already ended this session, so a retry cannot help.
+      // The server lets only one of them win and says so with its own code, so
+      // only then wait briefly and try once more with the new cookie that tab
+      // received. Any other 401 (no session, logged out, ARTPARK session ended)
+      // is final.
       if (response.status === 401) {
         if (await this.keepArtparkSessionEndedNotice(response)) return false;
+        if (!(await this.isRefreshSuperseded(response))) return false;
         await new Promise((resolve) => setTimeout(resolve, 500));
         response = await send();
+        if (response.status === 401) await this.keepArtparkSessionEndedNotice(response);
       }
 
       if (!response.ok) return false;
@@ -287,6 +293,16 @@ class ApiClient {
         body.detail.message || 'Your ARTPARK session has ended. Please log in again.'
       );
       return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** True if the server refused the refresh only because another request renewed the cookie first. */
+  private async isRefreshSuperseded(response: Response): Promise<boolean> {
+    try {
+      const body = (await response.clone().json()) as { detail?: { code?: string } };
+      return body?.detail?.code === REFRESH_SUPERSEDED;
     } catch {
       return false;
     }

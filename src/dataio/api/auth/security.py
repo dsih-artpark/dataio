@@ -26,16 +26,22 @@ def normalize_email(email: str) -> str:
     return email.lower().strip()
 
 
+BLOCKED_GROUP = "Groups cannot sign in to the web application"
+BLOCKED_SUSPENDED = "This account has been suspended. Please contact an administrator."
+BLOCKED_PENDING = "Your account is pending administrator approval."
+BLOCKED_REJECTED = "Your account approval request was rejected. Please contact support."
+
+
 def get_auth_block_reason(user: User) -> Optional[str]:
     """Return a user-facing reason if the account must not authenticate."""
     if user.is_group:
-        return "Groups cannot sign in to the web application"
+        return BLOCKED_GROUP
     if user.suspended_at:
-        return "This account has been suspended. Please contact an administrator."
+        return BLOCKED_SUSPENDED
     if user.verification_status == "pending":
-        return "Your account is pending administrator approval."
+        return BLOCKED_PENDING
     if user.verification_status == "rejected":
-        return "Your account approval request was rejected. Please contact support."
+        return BLOCKED_REJECTED
     return None
 
 

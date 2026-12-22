@@ -35,7 +35,13 @@ from dataio.api.database.enums import VersionType
 from dataio.api.database.models import User
 from dataio.api.auth import keycloak
 from dataio.api.auth.jwt import REFRESH_COOKIE_NAME, get_current_web_user
-from dataio.api.auth.security import get_client_ip
+from dataio.api.auth.security import (
+    BLOCKED_GROUP,
+    BLOCKED_PENDING,
+    BLOCKED_REJECTED,
+    BLOCKED_SUSPENDED,
+    get_client_ip,
+)
 from dataio.api.models import (
     ClassifyColumnsRequest,
     DatasetCreate,
@@ -512,21 +518,12 @@ async def start_oauth(
     """
     Start an OAuth login (Google, GitHub or ARTPARK/Keycloak).
 
-    `silent=true` (ARTPARK only) is used by links from other ARTPARK apps:
-    - already logged in on DataIO through ARTPARK: go straight to `next`, no new session;
-    - otherwise ask Keycloak without showing a form (prompt=none). A DataIO
-      session from another login method does not count, since it may belong
-      to a different person than the one logged in to ARTPARK.
+    `silent=true` (ARTPARK only) is used by links from other ARTPARK apps. It
+    always asks Keycloak without showing a form (prompt=none), even when this
+    browser already has a DataIO session: only Keycloak knows who is logged in
+    to ARTPARK right now, and an old DataIO session may belong to someone else
+    or to a Keycloak session that has ended.
     """
-    if (
-        silent
-        and provider == "keycloak"
-        and auth_service.has_active_keycloak_session(request.cookies.get(REFRESH_COOKIE_NAME))
-    ):
-        frontend_base = os.getenv("FRONTEND_URL", "http://localhost:3000")
-        # The cookie's ARTPARK session wins over whatever this tab had before.
-        return RedirectResponse(url=f"{frontend_base}{_with_login_marker(_safe_next(next))}", status_code=302)
-
     state = secrets.token_urlsafe(24)
     nonce = None
     if provider == "keycloak":
@@ -568,6 +565,49 @@ def _keycloak_redirect(url: str) -> RedirectResponse:
     return response
 
 
+# Errors Keycloak only sends back for a silent login (prompt=none): nobody is
+# logged in to ARTPARK in this browser, or Keycloak needs the user to act.
+_SILENT_LOGIN_ERRORS = {
+    "login_required",
+    "interaction_required",
+    "consent_required",
+    "account_selection_required",
+}
+
+# The login page gets a short code in `#error=`, never the text itself: it shows
+# only its own message for each code, so a crafted link cannot put words on the
+# page (web/src/components/auth/LoginForm.tsx).
+_LOGIN_ERROR_CODES = {
+    keycloak.PENDING_APPROVAL: "artpark_pending_approval",
+    BLOCKED_PENDING: "account_pending",
+    BLOCKED_SUSPENDED: "account_suspended",
+    BLOCKED_REJECTED: "account_rejected",
+    BLOCKED_GROUP: "group_account",
+    "ARTPARK account must have a verified email": "artpark_email_unverified",
+}
+LOGIN_ERROR_FALLBACK = "artpark_login_failed"
+
+
+def _artpark_login_failed(
+    frontend_base: str,
+    error_code: str,
+    next_page: str,
+    refresh_token: Optional[str],
+    auth_service: WebAuthService,
+) -> RedirectResponse:
+    """
+    Send the user to the login page with an error code, logged out.
+
+    Any DataIO session in this browser is ended: it may be another person's.
+    The login marker makes the page drop the access token this tab kept.
+    """
+    auth_service.end_browser_session(refresh_token, reason="artpark_login_failed")
+    fragment = urlencode({"error": error_code, "next": next_page})
+    response = _keycloak_redirect(f"{frontend_base}{_with_login_marker('/login')}#{fragment}")
+    clear_refresh_cookie(response)
+    return response
+
+
 @web_router.get("/auth/oauth/{provider}/callback", tags=["auth"])
 def oauth_callback(
     provider: str,
@@ -587,11 +627,24 @@ def oauth_callback(
     expected_state = request.cookies.get(f"oauth_state_{provider}")
 
     if provider == "keycloak":
-        # The ARTPARK login never shows an error page. A failed silent login (no
-        # Keycloak session) or a cancelled login opens the wanted page logged out.
+        # The ARTPARK login never shows an error page.
+        if not expected_state or not state or not secrets.compare_digest(expected_state, state):
+            # Not this login trip: the cookies may belong to a login another tab
+            # has started, so leave them alone. Their `next` is that tab's too.
+            return RedirectResponse(url=f"{frontend_base}{_safe_next(None)}", status_code=302)
         next_page = _safe_next(request.cookies.get("oauth_next_keycloak"))
         nonce = request.cookies.get("oauth_nonce_keycloak")
-        if error or not code or not nonce or not expected_state or expected_state != state:
+        if error in _SILENT_LOGIN_ERRORS:
+            # A silent login found nobody logged in to ARTPARK. Open the wanted
+            # page logged out, ending any session this browser still has.
+            auth_service.end_browser_session(
+                request.cookies.get(REFRESH_COOKIE_NAME), reason="artpark_login_failed"
+            )
+            response = _keycloak_redirect(f"{frontend_base}{_with_login_marker(next_page)}")
+            clear_refresh_cookie(response)
+            return response
+        if error or not code or not nonce:
+            # A cancelled login: open the wanted page, the session is left as it is.
             return _keycloak_redirect(f"{frontend_base}{next_page}")
 
     if not code:
@@ -612,15 +665,25 @@ def oauth_callback(
             # For example a blocked account: show the reason on the login page.
             # `next` is kept so the user still lands on the wanted page after
             # logging in another way.
-            return _keycloak_redirect(
-                f"{frontend_base}/login#{urlencode({'error': exc.detail, 'next': next_page})}"
+            return _artpark_login_failed(
+                frontend_base,
+                _LOGIN_ERROR_CODES.get(exc.detail, LOGIN_ERROR_FALLBACK)
+                if isinstance(exc.detail, str)
+                else LOGIN_ERROR_FALLBACK,
+                next_page,
+                request.cookies.get(REFRESH_COOKIE_NAME),
+                auth_service,
             )
         except Exception:
             # Anything unexpected (for example a database error): never show a
             # raw 500 page, send the user to the login page with a plain message.
             logger.exception("ARTPARK login failed in the callback")
-            return _keycloak_redirect(
-                f"{frontend_base}/login#{urlencode({'error': 'ARTPARK login failed', 'next': next_page})}"
+            return _artpark_login_failed(
+                frontend_base,
+                LOGIN_ERROR_FALLBACK,
+                next_page,
+                request.cookies.get(REFRESH_COOKIE_NAME),
+                auth_service,
             )
     elif provider == "google":
         result = auth_service.complete_google_oauth(
@@ -653,6 +716,13 @@ def oauth_callback(
         redirect_target = f"{frontend_base}{_with_login_marker('/login')}#{urlencode(params)}"
     else:
         redirect_target = f"{frontend_base}{_with_login_marker(next_target)}"
+
+    if provider == "keycloak" and result.get("refresh_token"):
+        # The new ARTPARK session takes over this browser: end the one it had,
+        # or each silent link from another ARTPARK app would leave one behind.
+        auth_service.end_browser_session(
+            request.cookies.get(REFRESH_COOKIE_NAME), reason="replaced_by_artpark_login"
+        )
 
     response = RedirectResponse(url=redirect_target, status_code=302)
     _clear_oauth_cookies(response, provider)

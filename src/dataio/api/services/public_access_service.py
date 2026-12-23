@@ -26,14 +26,19 @@ from typing import Optional
 from fastapi import HTTPException
 from sqlalchemy import func
 
+from dataio.api.auth.security import enforce_rate_limit
 from dataio.api.database.config import Session as DBSession
 from dataio.api.database.enums import AccessLevel, ResourceType
-from dataio.api.database.models import AccessRequest, Dataset, DatasetDownload, User, UserPermission
+from dataio.api.database.models import AccessRequest, Dataset, DatasetDownload, OTPToken, User, UserPermission
 from dataio.api.models import VersionType
 from dataio.api.services.base_service import BaseService
 
 ACCESS_REQUEST_NOTIFY_EMAIL = os.getenv("ACCESS_REQUEST_NOTIFY_EMAIL", "onehealth@artpark.in")
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
+# Limits on download codes, on top of the route's per-IP limit.
+DOWNLOAD_CODES_PER_EMAIL_PER_HOUR = int(os.getenv("PUBLIC_DOWNLOAD_CODES_PER_EMAIL_PER_HOUR", "5"))
+DOWNLOAD_CODES_PER_DAY_TOTAL = int(os.getenv("PUBLIC_DOWNLOAD_CODES_PER_DAY_TOTAL", "500"))
+DOWNLOAD_GUESSES_PER_EMAIL_PER_HOUR = 10  # above OTP_MAX_ATTEMPTS, which limits one code
 
 ORGANISATION_TYPES = (
     "NGO / non-profit",
@@ -48,6 +53,10 @@ PURPOSE_MAX_WORDS = 250
 PREVIEW_ROWS = 5
 # 428 detail when a signed-out download needs the email + terms pop-up first.
 CONSENT_REQUIRED = "Enter your email and accept the terms to download."
+# A first signed-out download confirms the email with a code sent to it.
+DOWNLOAD_CODE_NEEDED = "Enter the code we emailed you."
+DOWNLOAD_CODE_WRONG = "That code is wrong or has expired. Check the email, or ask for a new code."
+TERMS_NOT_ACCEPTED = "Please accept the Terms of Use and the dataset's licence to download."
 
 # Shown for free-text and untyped columns in a synthetic preview.
 SAMPLE_TEXT = "Sample text"
@@ -161,6 +170,15 @@ def _synthetic_preview(dataset: Dataset) -> Optional[dict]:
     return None
 
 
+def _mailbox(email: str) -> str:
+    """One rate-limit key per inbox: +tags and Gmail's dots reach the same one."""
+    local, _, domain = email.partition("@")
+    local = local.split("+")[0]
+    if domain in ("gmail.com", "googlemail.com"):
+        local, domain = local.replace(".", ""), "gmail.com"
+    return f"email:{local}@{domain}"
+
+
 def _parse_uuid(value: Optional[str]) -> Optional[uuid.UUID]:
     try:
         return uuid.UUID(str(value)) if value else None
@@ -183,28 +201,131 @@ class PublicAccessService(BaseService):
             raise HTTPException(status_code=404, detail="Dataset not found")
         return dataset
 
+    def send_download_code(self, dataset_id: str, email: str, accept_terms: bool) -> dict:
+        """Email a code that confirms the visitor owns the address (first signed-out download).
+
+        Only for Open download datasets (403 otherwise) and only once the terms
+        are accepted (400). The same address can ask again after a minute, up
+        to a limit per hour, and the site has a daily total (429); the route
+        also limits codes per IP, so the form can't be used to flood strangers
+        with our email. The email carries only the code.
+        """
+        from dataio.api.auth import otp as otp_module
+        from dataio.api.services.email_service import EmailService
+
+        if not accept_terms:
+            raise HTTPException(status_code=400, detail=TERMS_NOT_ACCEPTED)
+        session = DBSession()
+        try:
+            dataset = self._get_dataset(session, dataset_id)
+            if _access(dataset) != AccessLevel.DOWNLOAD.value:
+                raise HTTPException(
+                    status_code=403,
+                    detail="This dataset isn't open for download. Request access to it instead.",
+                )
+        finally:
+            session.close()
+
+        email = email.strip().lower()
+        # Refuse a too-soon resend before counting it against the limits below.
+        session = DBSession()
+        try:
+            otp_module.check_resend_cooldown(session, email, "download")
+        except ValueError as error:
+            raise HTTPException(status_code=429, detail=str(error))
+        finally:
+            session.close()
+        enforce_rate_limit(
+            "public:download_code_email",
+            _mailbox(email),
+            DOWNLOAD_CODES_PER_EMAIL_PER_HOUR,
+            window_seconds=3600,
+            block_seconds=3600,
+            fail_closed=True,
+        )
+        try:
+            enforce_rate_limit(
+                "public:download_code_total",
+                "all",
+                DOWNLOAD_CODES_PER_DAY_TOTAL,
+                window_seconds=86400,
+                block_seconds=3600,
+                fail_closed=True,
+            )
+        except HTTPException as error:
+            if error.status_code == 429:
+                self.logger.error("The site-wide daily limit of download codes is reached")
+            raise
+        try:
+            code, token = otp_module.create_otp(email, purpose="download")
+        except ValueError as error:
+            raise HTTPException(status_code=429, detail=str(error))
+
+        minutes = otp_module.OTP_EXPIRY_MINUTES
+        text = (
+            f"Your code to download a dataset from the Data and AI Commons for One Health is:\n\n{code}\n\n"
+            f"It expires in {minutes} minutes. If you didn't ask for it, you can ignore this email.\n"
+        )
+        html_body = (
+            "<p>Your code to download a dataset from the Data and AI Commons for One Health is:</p>"
+            f"<p style='font-size:28px;font-weight:bold;letter-spacing:6px'>{html.escape(code)}</p>"
+            f"<p>It expires in {minutes} minutes. If you didn't ask for it, you can ignore this email.</p>"
+        )
+        if not EmailService().send_email(
+            to_email=email,
+            subject=f"Your download code: {code}",
+            html_body=html_body,
+            text_body=text,
+        ):
+            self.logger.error("Failed to send a download code email")
+            self._discard_code(token.id)
+            raise HTTPException(status_code=502, detail="We couldn't send the code. Please try again.")
+        return {"sent": True, "expires_in_minutes": minutes, "code_length": otp_module.OTP_LENGTH}
+
+    def _discard_code(self, token_id) -> None:
+        """Spend a code that never reached the visitor, so they can retry at once."""
+        session = DBSession()
+        try:
+            session.query(OTPToken).filter(OTPToken.id == token_id).update({"used_at": datetime.now(timezone.utc)})
+            session.commit()
+        finally:
+            session.close()
+
     def _resolve_visitor(
         self,
         session,
         email: Optional[str],
         visitor_id: Optional[str],
         accept_terms: bool,
+        code: Optional[str] = None,
     ) -> tuple[str, uuid.UUID, datetime]:
         """Email, visitor ID and terms-accepted time for a signed-out download.
 
-        A first-time visitor gives an email and ticks the terms box; a returning
-        one sends only the visitor ID from their cookie, which is matched to
-        their earlier signed-out download. Otherwise 428, and the site shows
-        the pop-up.
+        A first-time visitor gives an email, ticks the terms box and enters
+        the code we emailed (send_download_code); a returning one sends only
+        the visitor ID from their cookie, which is matched to their earlier
+        signed-out download. Otherwise 428, and the site shows the pop-up.
         """
+        from dataio.api.auth import otp as otp_module
+
         parsed_id = _parse_uuid(visitor_id)
         if email and email.strip():
             if not accept_terms:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Please accept the Terms of Use and the dataset's licence to download.",
-                )
-            return email.strip().lower(), parsed_id or uuid.uuid4(), datetime.now(timezone.utc)
+                raise HTTPException(status_code=400, detail=TERMS_NOT_ACCEPTED)
+            email = email.strip().lower()
+            if not code or not code.strip():
+                raise HTTPException(status_code=400, detail=DOWNLOAD_CODE_NEEDED)
+            enforce_rate_limit(
+                "public:download_guess",
+                _mailbox(email),
+                DOWNLOAD_GUESSES_PER_EMAIL_PER_HOUR,
+                window_seconds=3600,
+                block_seconds=3600,
+                fail_closed=True,
+            )
+            if not otp_module.verify_otp(email, code.strip(), purpose="download"):
+                raise HTTPException(status_code=400, detail=DOWNLOAD_CODE_WRONG)
+            return email, parsed_id or uuid.uuid4(), datetime.now(timezone.utc)
         if parsed_id:
             previous = (
                 session.query(DatasetDownload.visitor_email, DatasetDownload.terms_accepted_at)
@@ -227,12 +348,14 @@ class PublicAccessService(BaseService):
         email: Optional[str] = None,
         visitor_id: Optional[str] = None,
         accept_terms: bool = False,
+        code: Optional[str] = None,
     ) -> dict:
         """Short-lived presigned links for an Open download dataset, no sign-in.
 
         View only and Restricted datasets answer 403. The visitor must have
-        given an email and accepted the terms, now or on an earlier download
-        from the same browser (visitor ID); otherwise 428. The download is
+        given an email confirmed with the emailed code and accepted the terms,
+        now or on an earlier download from the same browser (visitor ID);
+        otherwise 428 (pop-up) or 400 (missing or wrong code). The download is
         logged with no user (access_channel PUBLIC) but with the visitor's
         email, ID and IP, once there is something to download.
         """
@@ -276,7 +399,7 @@ class PublicAccessService(BaseService):
                 )
 
             visitor_email, visitor_uuid, terms_accepted_at = self._resolve_visitor(
-                session, email, visitor_id, accept_terms
+                session, email, visitor_id, accept_terms, code
             )
             try:
                 session.add(

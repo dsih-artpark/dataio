@@ -10,9 +10,11 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
+from threading import Barrier, BrokenBarrierError
 
 import pytest
 import yaml
@@ -28,14 +30,17 @@ os.environ.setdefault("JWT_SECRET_KEY", "test-secret")
 
 from sqlalchemy.orm import sessionmaker
 
+from dataio.api.auth import otp as otp_module
 from dataio.api.auth import security
 from dataio.api.database.enums import AccessLevel, ResourceType, SpatialResolution, TemporalResolution
 from dataio.api.database.models import (
     AccessRequest,
+    AuthRateLimit,
     Collection,
     DataOwner,
     Dataset,
     DatasetDownload,
+    OTPToken,
     User,
     UserPermission,
 )
@@ -44,6 +49,8 @@ from dataio.api.services import filestore_service as filestore_module
 from dataio.api.services import public_access_service as access_module
 from dataio.api.services import web_admin_service as admin_module
 from dataio.api.services.public_access_service import (
+    DOWNLOAD_CODE_NEEDED,
+    DOWNLOAD_CODE_WRONG,
     SAMPLE_TEXT,
     PublicAccessService,
     count_words,
@@ -188,16 +195,23 @@ class FakeEmail:
         return True
 
 
+REAL_IP_RATE_LIMIT = security.enforce_ip_rate_limit
+
+
 @pytest.fixture()
 def db(session_factory, monkeypatch):
     monkeypatch.setattr(access_module, "DBSession", session_factory)
+    monkeypatch.setattr(otp_module, "DBSession", session_factory)
     monkeypatch.setattr(filestore_module, "FilestoreService", FakeFilestore)
     monkeypatch.setattr(email_module, "EmailService", FakeEmail)
     monkeypatch.setattr(security, "enforce_ip_rate_limit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(security, "DBSession", session_factory)  # per-address limits
     FakeEmail.sent = []
     session = session_factory()
     session.query(AccessRequest).delete()
     session.query(DatasetDownload).delete()
+    session.query(OTPToken).delete()
+    session.query(AuthRateLimit).delete()
     session.query(UserPermission).delete()
     session.query(User).filter(User.email.notin_(["admin@example.org", "known@example.org"])).delete()
     session.commit()
@@ -231,10 +245,21 @@ def _request(**overrides) -> dict:
 # ------------------------------------------------------------ downloads
 
 
+def _code(email: str = "asha@example.org") -> str:
+    """A download code for the address, as send_download_code would email it."""
+    code, _ = otp_module.create_otp(email, purpose="download")
+    return code
+
+
 @requires_postgres
 def test_open_dataset_download_is_logged_with_the_visitor(db):
     result = PublicAccessService().get_open_download_urls(
-        "EP0001DS0001", "203.0.113.7", "pytest", email=" Asha@Example.org ", accept_terms=True
+        "EP0001DS0001",
+        "203.0.113.7",
+        "pytest",
+        email=" Asha@Example.org ",
+        accept_terms=True,
+        code=_code("asha@example.org"),
     )
     assert [t["table_name"] for t in result["tables"]] == ["main"]
     visitor_id = uuid.UUID(result["visitor_id"])
@@ -253,7 +278,9 @@ def test_open_dataset_download_is_logged_with_the_visitor(db):
 @requires_postgres
 def test_returning_visitor_downloads_with_only_the_cookie_id(db):
     service = PublicAccessService()
-    first = service.get_open_download_urls("EP0001DS0001", email="asha@example.org", accept_terms=True)
+    first = service.get_open_download_urls(
+        "EP0001DS0001", email="asha@example.org", accept_terms=True, code=_code()
+    )
     again = service.get_open_download_urls("EP0001DS0001", visitor_id=first["visitor_id"])
     assert again["visitor_id"] == first["visitor_id"]
     assert again["tables"]
@@ -270,7 +297,7 @@ def test_returning_visitor_downloads_with_only_the_cookie_id(db):
 def test_given_visitor_id_is_kept_for_a_new_email(db):
     visitor_id = str(uuid.uuid4())
     result = PublicAccessService().get_open_download_urls(
-        "EP0001DS0001", email="asha@example.org", visitor_id=visitor_id, accept_terms=True
+        "EP0001DS0001", email="asha@example.org", visitor_id=visitor_id, accept_terms=True, code=_code()
     )
     assert result["visitor_id"] == visitor_id
 
@@ -359,11 +386,282 @@ def test_download_route_takes_the_email_in_the_body(db, downloads_on):
     url = "/api/v1/web/public/datasets/EP0001DS0001/download-urls"
     assert client.post(url, json={}).status_code == 428
     assert client.post(url, json={"email": "not-an-email", "accept_terms": True}).status_code == 422
-    response = client.post(url, json={"email": "asha@example.org", "accept_terms": True})
+    assert client.post(url, json={"email": "asha@example.org", "accept_terms": True}).status_code == 400
+    response = client.post(url, json={"email": "asha@example.org", "accept_terms": True, "code": _code()})
     assert response.status_code == 200
     assert response.json()["tables"][0]["download_url"].endswith("/main.csv")
     # The old GET form is gone, so emails never end up in URLs.
     assert client.get(url).status_code == 405
+
+
+
+# -------------------------------------------------------- download codes
+
+
+def _downloads(factory) -> int:
+    session = factory()
+    try:
+        return session.query(DatasetDownload).count()
+    finally:
+        session.close()
+
+
+@requires_postgres
+def test_download_code_is_emailed_and_opens_the_first_download(db):
+    service = PublicAccessService()
+    assert service.send_download_code("EP0001DS0001", " Asha@Example.org ", accept_terms=True)["sent"]
+
+    [mail] = FakeEmail.sent
+    assert mail["to"] == "asha@example.org"
+    code = next(word for word in mail["text"].split() if word.isdigit() and len(word) == otp_module.OTP_LENGTH)
+    assert code in mail["subject"] and code in mail["html"]
+
+    result = service.get_open_download_urls("EP0001DS0001", email="asha@example.org", accept_terms=True, code=code)
+    assert result["tables"]
+    assert _downloads(db) == 1
+
+
+@requires_postgres
+@pytest.mark.parametrize(
+    "code, detail",
+    [(None, DOWNLOAD_CODE_NEEDED), ("  ", DOWNLOAD_CODE_NEEDED), ("000000x", DOWNLOAD_CODE_WRONG)],
+)
+def test_first_download_needs_the_right_code(db, code, detail):
+    _code()
+    with pytest.raises(HTTPException) as error:
+        PublicAccessService().get_open_download_urls(
+            "EP0001DS0001", email="asha@example.org", accept_terms=True, code=code
+        )
+    assert (error.value.status_code, error.value.detail) == (400, detail)
+    assert _downloads(db) == 0
+
+
+@requires_postgres
+def test_code_works_once_and_only_for_its_own_address(db):
+    service = PublicAccessService()
+    code = _code("asha@example.org")
+    with pytest.raises(HTTPException):
+        service.get_open_download_urls("EP0001DS0001", email="ravi@example.org", accept_terms=True, code=code)
+    service.get_open_download_urls("EP0001DS0001", email="asha@example.org", accept_terms=True, code=code)
+    with pytest.raises(HTTPException) as error:
+        service.get_open_download_urls("EP0001DS0001", email="asha@example.org", accept_terms=True, code=code)
+    assert error.value.detail == DOWNLOAD_CODE_WRONG
+    assert _downloads(db) == 1
+
+
+@requires_postgres
+def test_expired_code_is_refused(db):
+    code = _code()
+    session = db()
+    session.query(OTPToken).update({"expires_at": datetime.now(timezone.utc) - timedelta(minutes=1)})
+    session.commit()
+    session.close()
+    with pytest.raises(HTTPException) as error:
+        PublicAccessService().get_open_download_urls(
+            "EP0001DS0001", email="asha@example.org", accept_terms=True, code=code
+        )
+    assert error.value.detail == DOWNLOAD_CODE_WRONG
+
+
+@requires_postgres
+def test_code_stops_working_after_too_many_wrong_tries(db):
+    service = PublicAccessService()
+    code = _code()
+    wrong = "1" * len(code) if code != "1" * len(code) else "2" * len(code)
+    for _ in range(otp_module.OTP_MAX_ATTEMPTS):
+        with pytest.raises(HTTPException):
+            service.get_open_download_urls("EP0001DS0001", email="asha@example.org", accept_terms=True, code=wrong)
+    with pytest.raises(HTTPException) as error:
+        service.get_open_download_urls("EP0001DS0001", email="asha@example.org", accept_terms=True, code=code)
+    assert error.value.detail == DOWNLOAD_CODE_WRONG
+    assert _downloads(db) == 0
+
+
+def _spend_codes(factory) -> None:
+    """Mark every code as used, which is what ends the one-minute cooldown."""
+    session = factory()
+    session.query(OTPToken).update({"used_at": datetime.now(timezone.utc)})
+    session.commit()
+    session.close()
+
+
+@requires_postgres
+def test_one_mailbox_gets_a_limited_number_of_codes(db):
+    service = PublicAccessService()
+    spellings = ["asha@gmail.com", "a.sha@gmail.com", "asha+1@gmail.com", "as.ha+2@googlemail.com", "Asha@gmail.com"]
+    assert len(spellings) == access_module.DOWNLOAD_CODES_PER_EMAIL_PER_HOUR
+    for email in spellings:
+        service.send_download_code("EP0001DS0001", email, accept_terms=True)
+        _spend_codes(db)
+    with pytest.raises(HTTPException) as error:
+        service.send_download_code("EP0001DS0001", "asha@gmail.com", accept_terms=True)
+    assert error.value.status_code == 429
+    assert len(FakeEmail.sent) == len(spellings)
+
+
+@requires_postgres
+def test_codes_sent_in_a_day_are_capped_for_the_whole_site(db, monkeypatch):
+    monkeypatch.setattr(access_module, "DOWNLOAD_CODES_PER_DAY_TOTAL", 2)
+    service = PublicAccessService()
+    for email in ("asha@example.org", "ravi@example.org"):
+        service.send_download_code("EP0001DS0001", email, accept_terms=True)
+    with pytest.raises(HTTPException) as error:
+        service.send_download_code("EP0001DS0001", "meera@example.org", accept_terms=True)
+    assert error.value.status_code == 429
+    assert len(FakeEmail.sent) == 2
+
+
+@requires_postgres
+def test_guesses_for_one_address_are_limited_across_codes(db):
+    service = PublicAccessService()
+    guess = dict(email="asha@example.org", accept_terms=True, code="000000x")
+    for _ in range(access_module.DOWNLOAD_GUESSES_PER_EMAIL_PER_HOUR):
+        with pytest.raises(HTTPException) as error:
+            service.get_open_download_urls("EP0001DS0001", **guess)
+        assert error.value.status_code == 400
+    with pytest.raises(HTTPException) as error:
+        service.get_open_download_urls("EP0001DS0001", **guess)
+    assert error.value.status_code == 429
+
+
+@requires_postgres
+def test_guesses_sent_at_the_same_time_are_all_counted(db, monkeypatch):
+    code = _code()
+    wrong = "1" * len(code) if code != "1" * len(code) else "2" * len(code)
+    # Hold each guess between reading the counter and saving it, so that
+    # unlocked guesses all read the same value. Locked ones queue up instead,
+    # and the barrier gives up.
+    together = Barrier(otp_module.OTP_MAX_ATTEMPTS)
+    real_hash = otp_module.hash_otp_code
+
+    def held_hash(*args):
+        try:
+            together.wait(timeout=1)
+        except BrokenBarrierError:
+            pass
+        return real_hash(*args)
+
+    monkeypatch.setattr(otp_module, "hash_otp_code", held_hash)
+    with ThreadPoolExecutor(max_workers=otp_module.OTP_MAX_ATTEMPTS) as pool:
+        guesses = range(otp_module.OTP_MAX_ATTEMPTS)
+        assert not any(pool.map(lambda _: otp_module.verify_otp("asha@example.org", wrong, "download"), guesses))
+    session = db()
+    assert session.query(OTPToken.attempts).scalar() == otp_module.OTP_MAX_ATTEMPTS
+    session.close()
+    assert not otp_module.verify_otp("asha@example.org", code, "download")
+
+
+@requires_postgres
+def test_failed_email_leaves_no_code_behind(db, monkeypatch):
+    monkeypatch.setattr(FakeEmail, "send_email", lambda self, **kwargs: False)
+    with pytest.raises(HTTPException):
+        PublicAccessService().send_download_code("EP0001DS0001", "asha@example.org", accept_terms=True)
+    session = db()
+    assert session.query(OTPToken).filter(OTPToken.used_at.is_(None)).count() == 0
+    session.close()
+
+
+@requires_postgres
+def test_download_code_refusals(db):
+    service = PublicAccessService()
+    for ds_id in ("EP0001DS0002", "EP0001DS0003"):  # View only, Restricted
+        with pytest.raises(HTTPException) as error:
+            service.send_download_code(ds_id, "asha@example.org", accept_terms=True)
+        assert error.value.status_code == 403
+    with pytest.raises(HTTPException) as error:
+        service.send_download_code("EP0001DS0001", "asha@example.org", accept_terms=False)
+    assert error.value.status_code == 400
+    with pytest.raises(HTTPException) as error:
+        service.send_download_code("NOPE", "asha@example.org", accept_terms=True)
+    assert error.value.status_code == 404
+    assert FakeEmail.sent == []
+
+    service.send_download_code("EP0001DS0001", "asha@example.org", accept_terms=True)
+    with pytest.raises(HTTPException) as error:  # same address again within a minute
+        service.send_download_code("EP0001DS0001", "asha@example.org", accept_terms=True)
+    assert error.value.status_code == 429
+    assert len(FakeEmail.sent) == 1
+
+
+@requires_postgres
+def test_failed_email_is_reported(db, monkeypatch):
+    monkeypatch.setattr(FakeEmail, "send_email", lambda self, **kwargs: False)
+    with pytest.raises(HTTPException) as error:
+        PublicAccessService().send_download_code("EP0001DS0001", "asha@example.org", accept_terms=True)
+    assert error.value.status_code == 502
+
+
+def test_download_code_route_asks_to_sign_in_while_signed_out_downloads_are_off(monkeypatch):
+    web_module = importlib.import_module("dataio.api.routers.web")
+    monkeypatch.setattr(web_module, "PUBLIC_DOWNLOADS_ENABLED", False)
+    client = TestClient(importlib.import_module("dataio.api").app)
+    response = client.post(
+        "/api/v1/web/public/datasets/EP0001DS0001/download-code",
+        json={"email": "asha@example.org", "accept_terms": True},
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"] == web_module.SIGN_IN_TO_DOWNLOAD
+
+
+@requires_postgres
+def test_download_code_route(db, downloads_on):
+    client = TestClient(importlib.import_module("dataio.api").app)
+    url = "/api/v1/web/public/datasets/EP0001DS0001/download-code"
+    assert client.post(url, json={"email": "not-an-email", "accept_terms": True}).status_code == 422
+    response = client.post(url, json={"email": "asha@example.org", "accept_terms": True})
+    assert response.status_code == 200
+    assert response.json()["sent"] is True
+    assert response.json()["code_length"] == otp_module.OTP_LENGTH
+    assert [mail["to"] for mail in FakeEmail.sent] == ["asha@example.org"]
+
+
+@requires_postgres
+def test_refused_resends_do_not_use_up_the_hourly_limit(db):
+    service = PublicAccessService()
+    email = "asha@example.org"
+    service.send_download_code("EP0001DS0001", email, accept_terms=True)
+    first_code = re.search(r"\d{6}", FakeEmail.sent[0]["subject"]).group()
+    for _ in range(access_module.DOWNLOAD_CODES_PER_EMAIL_PER_HOUR + 1):  # too soon
+        with pytest.raises(HTTPException) as error:
+            service.send_download_code("EP0001DS0001", email, accept_terms=True)
+        assert error.value.status_code == 429
+        assert "Please wait" in error.value.detail
+    # A refused resend leaves the code already in the inbox working.
+    assert otp_module.verify_otp(email, first_code, purpose="download")
+    service.send_download_code("EP0001DS0001", email, accept_terms=True)
+    assert len(FakeEmail.sent) == 2
+
+
+@requires_postgres
+def test_one_ip_gets_a_limited_number_of_codes_a_day(db, downloads_on, monkeypatch):
+    web_module = importlib.import_module("dataio.api.routers.web")
+    monkeypatch.setattr(security, "enforce_ip_rate_limit", REAL_IP_RATE_LIMIT)
+    monkeypatch.setattr(web_module, "PUBLIC_DOWNLOAD_CODES_PER_IP_PER_DAY", 2)
+    client = TestClient(importlib.import_module("dataio.api").app)
+    url = "/api/v1/web/public/datasets/EP0001DS0001/download-code"
+    responses = [
+        client.post(url, json={"email": f"{name}@example.org", "accept_terms": True})
+        for name in ("asha", "ravi", "meera", "john")
+    ]
+    assert [response.status_code for response in responses] == [200, 200, 429, 429]
+    # A shared office or campus address is asked to wait an hour, not a whole day.
+    assert int(re.search(r"\d+", responses[2].json()["detail"]).group()) <= 3600
+    session = db()
+    total = session.query(AuthRateLimit).filter(AuthRateLimit.action == "public:download_code_total").one()
+    assert total.attempt_count == 2  # a blocked IP does not use up the site's daily total
+    session.close()
+
+
+@requires_postgres
+def test_reaching_the_site_daily_cap_is_logged_as_an_error(db, monkeypatch, caplog):
+    monkeypatch.setattr(access_module, "DOWNLOAD_CODES_PER_DAY_TOTAL", 1)
+    service = PublicAccessService()
+    service.send_download_code("EP0001DS0001", "asha@example.org", accept_terms=True)
+    assert not [record for record in caplog.records if record.levelname == "ERROR"]
+    with pytest.raises(HTTPException) as error:
+        service.send_download_code("EP0001DS0001", "ravi@example.org", accept_terms=True)
+    assert error.value.status_code == 429
+    assert any("daily limit" in record.getMessage() for record in caplog.records if record.levelname == "ERROR")
 
 
 @requires_postgres

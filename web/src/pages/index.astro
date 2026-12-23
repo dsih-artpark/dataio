@@ -165,12 +165,75 @@ const textLink = 'font-semibold text-primary-700 hover:text-primary-900';
 
   <ThemeStrip />
 
-  <!-- WHO IT'S FOR -->
-  <section id="audiences" aria-labelledby="audiences-heading" class="py-16 sm:py-20 bg-white scroll-mt-4">
+  <!-- BROWSE BY THEME -->
+  <section aria-labelledby="themes-heading" class="py-16 sm:py-20 bg-white">
     <div class="max-w-page mx-auto px-4 sm:px-6">
-      <p class={`${eyebrow} mb-2`}>Who it’s for</p>
-      <h2 id="audiences-heading" class={`${h2} mb-3`}>One place to start, whatever your role</h2>
-      <p class={`${intro} mb-10`}>
+      <div data-reveal class="flex flex-wrap justify-between items-end gap-4 mb-8">
+        <div>
+          <p class={`${eyebrow} mb-2`}>Browse by theme</p>
+          <h2 id="themes-heading" class="m-0 text-[28px] sm:text-[32px] font-bold text-gray-900">What’s in the catalogue</h2>
+        </div>
+        <a href="/datasets" class={`text-[15px] ${textLink}`}>See all datasets →</a>
+      </div>
+      <ThemeGrid client:visible />
+    </div>
+  </section>
+
+  <!-- OUR APPROACH -->
+  <section id="approach" aria-labelledby="approach-heading" class="py-16 sm:py-20 bg-white border-t border-gray-200 scroll-mt-4">
+    <div class="max-w-page mx-auto px-4 sm:px-6">
+      <p class={`${eyebrow} mb-2`} data-reveal>Our approach</p>
+      <h2 id="approach-heading" class={`${h2} mb-3`} data-reveal>Why you can rely on this data</h2>
+      <p class={`${intro} mb-10`} data-reveal>
+        Public data in India is scattered across portals, PDFs and spreadsheets in different formats. We do the slow work
+        once, in the open, so everyone can build on it.
+      </p>
+      <ol class="m-0 p-0 list-none grid gap-5 grid-cols-1 sm:grid-cols-2 xl:grid-cols-4">
+        {
+          steps.map((step, index) => (
+            <li data-reveal class="p-6 rounded-[14px] bg-primary-50 flex flex-col gap-2.5">
+              <span class="text-sm font-bold text-primary-700" aria-hidden="true">
+                {String(index + 1).padStart(2, '0')}
+              </span>
+              <h3 class="m-0 text-[19px] font-bold">{step.title}</h3>
+              <p class="m-0 text-[15px] leading-relaxed text-gray-700">{step.text}</p>
+              {step.link && (
+                <a href={step.link.href} class={`text-sm ${textLink}`}>
+                  {step.link.label} →
+                </a>
+              )}
+            </li>
+          ))
+        }
+      </ol>
+
+      <div data-reveal class="mt-8 p-7 rounded-2xl border border-primary-200 bg-white flex flex-wrap gap-x-8 gap-y-5 items-center">
+        <div aria-hidden="true" class="w-14 h-14 shrink-0 rounded-[14px] bg-primary-100 flex items-center justify-center">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-primary-600">
+            <path d="M9 17H7A5 5 0 0 1 7 7h2"></path><path d="M15 7h2a5 5 0 1 1 0 10h-2"></path><path d="M8 12h8"></path>
+          </svg>
+        </div>
+        <div class="flex-[1_1_420px] min-w-0 flex flex-col gap-1.5">
+          <h3 class="m-0 text-xl font-bold">Join datasets without the clean-up</h3>
+          <p class="m-0 text-[15px] leading-relaxed text-gray-700">
+            Our datasets use place codes based on the Government of India’s Local Government Directory (LGD) where
+            applicable, and one date format, so census figures, case counts and rainfall for a district can line up in a
+            single join.
+          </p>
+        </div>
+        <a href={STANDARDS_URL} class={`text-[15px] ${textLink}`}>
+          Read our data standards →
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <!-- WHO IT'S FOR -->
+  <section id="audiences" aria-labelledby="audiences-heading" class="py-16 sm:py-[72px] bg-gray-50 border-y border-gray-200 scroll-mt-4">
+    <div class="max-w-page mx-auto px-4 sm:px-6">
+      <p class={`${eyebrow} mb-2`} data-reveal>Who it’s for</p>
+      <h2 id="audiences-heading" class={`${h2} mb-3`} data-reveal>One place to start, whatever your role</h2>
+      <p class={`${intro} mb-10`} data-reveal>
         Every dataset is cleaned, documented and described the same way, so you spend less time finding and fixing data
         and more time using it.
       </p>
@@ -178,6 +241,7 @@ const textLink = 'font-semibold text-primary-700 hover:text-primary-900';
         {
           audiences.map((audience, index) => (
             <article
+              data-reveal
               class={`group relative border border-gray-200 rounded-2xl p-7 flex flex-col gap-3.5 ${audience.tone.glow} motion-safe:transition motion-safe:hover:-translate-y-1 hover:shadow-md`}
             >
               <span aria-hidden="true" class="absolute top-6 right-7 text-sm text-gray-500 tabular-nums">
@@ -216,69 +280,6 @@ const textLink = 'font-semibold text-primary-700 hover:text-primary-900';
     </div>
   </section>
 
-  <!-- OUR APPROACH -->
-  <section id="approach" aria-labelledby="approach-heading" class="py-16 sm:py-20 bg-white border-t border-gray-200 scroll-mt-4">
-    <div class="max-w-page mx-auto px-4 sm:px-6">
-      <p class={`${eyebrow} mb-2`}>Our approach</p>
-      <h2 id="approach-heading" class={`${h2} mb-3`}>Why you can rely on this data</h2>
-      <p class={`${intro} mb-10`}>
-        Public data in India is scattered across portals, PDFs and spreadsheets in different formats. We do the slow work
-        once, in the open, so everyone can build on it.
-      </p>
-      <ol class="m-0 p-0 list-none grid gap-5 grid-cols-1 sm:grid-cols-2 xl:grid-cols-4">
-        {
-          steps.map((step, index) => (
-            <li class="p-6 rounded-[14px] bg-primary-50 flex flex-col gap-2.5">
-              <span class="text-sm font-bold text-primary-700" aria-hidden="true">
-                {String(index + 1).padStart(2, '0')}
-              </span>
-              <h3 class="m-0 text-[19px] font-bold">{step.title}</h3>
-              <p class="m-0 text-[15px] leading-relaxed text-gray-700">{step.text}</p>
-              {step.link && (
-                <a href={step.link.href} class={`text-sm ${textLink}`}>
-                  {step.link.label} →
-                </a>
-              )}
-            </li>
-          ))
-        }
-      </ol>
-
-      <div class="mt-8 p-7 rounded-2xl border border-primary-200 bg-white flex flex-wrap gap-x-8 gap-y-5 items-center">
-        <div aria-hidden="true" class="w-14 h-14 shrink-0 rounded-[14px] bg-primary-100 flex items-center justify-center">
-          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-primary-600">
-            <path d="M9 17H7A5 5 0 0 1 7 7h2"></path><path d="M15 7h2a5 5 0 1 1 0 10h-2"></path><path d="M8 12h8"></path>
-          </svg>
-        </div>
-        <div class="flex-[1_1_420px] min-w-0 flex flex-col gap-1.5">
-          <h3 class="m-0 text-xl font-bold">Join datasets without the clean-up</h3>
-          <p class="m-0 text-[15px] leading-relaxed text-gray-700">
-            Our datasets use place codes based on the Government of India’s Local Government Directory (LGD) where
-            applicable, and one date format, so census figures, case counts and rainfall for a district can line up in a
-            single join.
-          </p>
-        </div>
-        <a href={STANDARDS_URL} class={`text-[15px] ${textLink}`}>
-          Read our data standards →
-        </a>
-      </div>
-    </div>
-  </section>
-
-  <!-- BROWSE BY THEME -->
-  <section aria-labelledby="themes-heading" class="py-16 sm:py-[72px] bg-gray-50 border-y border-gray-200">
-    <div class="max-w-page mx-auto px-4 sm:px-6">
-      <div class="flex flex-wrap justify-between items-end gap-4 mb-8">
-        <div>
-          <p class={`${eyebrow} mb-2`}>Browse by theme</p>
-          <h2 id="themes-heading" class="m-0 text-[28px] sm:text-[32px] font-bold text-gray-900">What’s in the catalogue</h2>
-        </div>
-        <a href="/datasets" class={`text-[15px] ${textLink}`}>See all datasets →</a>
-      </div>
-      <ThemeGrid client:visible />
-    </div>
-  </section>
-
   <!-- DATA FOR YOUR AREA -->
   <section id="coverage" aria-labelledby="coverage-heading" class="py-16 sm:py-[72px] bg-white border-b border-gray-200 scroll-mt-4">
     <CoverageMap client:visible />
@@ -303,17 +304,17 @@ const textLink = 'font-semibold text-primary-700 hover:text-primary-900';
   <!-- HOW ACCESS WORKS -->
   <section id="access" aria-labelledby="access-heading" class="py-16 sm:py-[72px] bg-white scroll-mt-4">
     <div class="max-w-page mx-auto px-4 sm:px-6">
-      <h2 id="access-heading" class="m-0 mb-2 text-[28px] font-bold text-gray-900">How access works</h2>
-      <p class="m-0 mb-7 text-base leading-relaxed text-gray-600 max-w-[680px]">
+      <h2 id="access-heading" data-reveal class="m-0 mb-2 text-[28px] font-bold text-gray-900">How access works</h2>
+      <p data-reveal class="m-0 mb-7 text-base leading-relaxed text-gray-600 max-w-[680px]">
         Each dataset shows one of three access levels. Open datasets are free to download. For the rest, use “Request access”
         on the dataset’s page and we add you to the access list.
       </p>
       <div class="flex flex-wrap gap-4">
-        <div class="flex-[1_1_300px] p-[22px] border border-gray-200 rounded-[14px] flex flex-col gap-2">
+        <div data-reveal class="flex-[1_1_300px] p-[22px] border border-gray-200 rounded-[14px] flex flex-col gap-2">
           <span class="self-start px-2.5 py-1 rounded-full bg-green-100 text-green-800 text-[13px] font-semibold">Open download</span>
           <p class="m-0 text-[15px] leading-relaxed text-gray-700">{ACCESS_DESCRIPTIONS.DOWNLOAD}</p>
         </div>
-        <div class="flex-[1_1_300px] p-[22px] border border-gray-200 rounded-[14px] flex flex-col gap-2">
+        <div data-reveal class="flex-[1_1_300px] p-[22px] border border-gray-200 rounded-[14px] flex flex-col gap-2">
           <span class="self-start px-2.5 py-1 rounded-full bg-blue-100 text-blue-800 text-[13px] font-semibold">View only</span>
           <p class="m-0 text-[15px] leading-relaxed text-gray-700">{ACCESS_DESCRIPTIONS.VIEW}</p>
           <figure class="m-0 border border-gray-200 rounded-lg overflow-hidden text-[13px]">
@@ -337,7 +338,7 @@ const textLink = 'font-semibold text-primary-700 hover:text-primary-900';
           </figure>
           <a href={datasetsHref({ access_level: ['VIEW'] })} class={`text-sm ${textLink}`}>Find View only datasets →</a>
         </div>
-        <div class="flex-[1_1_300px] p-[22px] border border-gray-200 rounded-[14px] flex flex-col gap-2">
+        <div data-reveal class="flex-[1_1_300px] p-[22px] border border-gray-200 rounded-[14px] flex flex-col gap-2">
           <span class="self-start px-2.5 py-1 rounded-full bg-gray-100 text-gray-700 text-[13px] font-semibold">Restricted</span>
           <p class="m-0 text-[15px] leading-relaxed text-gray-700">{ACCESS_DESCRIPTIONS.NONE}</p>
           <a href={datasetsHref({ access_level: ['NONE'] })} class={`text-sm ${textLink}`}>Find Restricted datasets →</a>
@@ -349,7 +350,7 @@ const textLink = 'font-semibold text-primary-700 hover:text-primary-900';
   <!-- DEVELOPERS -->
   <section id="developers" aria-labelledby="developers-heading" class="py-16 bg-primary-950 text-white scroll-mt-4">
     <div class="max-w-page mx-auto px-4 sm:px-6 flex flex-wrap gap-10 items-center">
-      <div class="flex-[1_1_380px] min-w-0 flex flex-col gap-3.5">
+      <div data-reveal class="flex-[1_1_380px] min-w-0 flex flex-col gap-3.5">
         <p class="m-0 text-[13px] font-semibold uppercase tracking-[0.08em] text-primary-200">For developers &amp; analysts</p>
         <h2 id="developers-heading" class="m-0 text-[26px] sm:text-[30px] leading-tight font-bold">Pull data straight into your code</h2>
         <p class="m-0 text-base leading-relaxed text-primary-100">
@@ -369,18 +370,18 @@ const textLink = 'font-semibold text-primary-700 hover:text-primary-900';
   <!-- FIND / SHARE / REQUEST -->
   <section id="partner" aria-labelledby="partner-heading" class="py-16 sm:py-20 bg-white scroll-mt-4">
     <div class="max-w-page mx-auto px-4 sm:px-6 flex flex-col gap-7">
-      <h2 id="partner-heading" class="m-0 text-[28px] sm:text-[32px] leading-tight font-bold text-gray-900">
+      <h2 id="partner-heading" data-reveal class="m-0 text-[28px] sm:text-[32px] leading-tight font-bold text-gray-900">
         Use it, add to it, or ask for what’s missing
       </h2>
       <div class="flex flex-wrap gap-5">
-        <div class="flex-[1_1_300px] p-7 rounded-2xl bg-primary-50 flex flex-col gap-2.5">
+        <div data-reveal class="flex-[1_1_300px] p-7 rounded-2xl bg-primary-50 flex flex-col gap-2.5">
           <h3 class="m-0 text-[21px] font-bold">Find data</h3>
           <p class="m-0 text-[15px] leading-relaxed text-gray-700">Search documented datasets and download what you need.</p>
           <a href="/datasets" class="mt-auto self-start inline-flex items-center min-h-[44px] px-[18px] rounded-[10px] bg-primary-600 text-white font-semibold text-[15px] hover:bg-primary-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2">
             Search datasets
           </a>
         </div>
-        <div class="flex-[1_1_300px] p-7 rounded-2xl bg-primary-50 flex flex-col gap-2.5">
+        <div data-reveal class="flex-[1_1_300px] p-7 rounded-2xl bg-primary-50 flex flex-col gap-2.5">
           <h3 class="m-0 text-[21px] font-bold">Contribute data</h3>
           <p class="m-0 text-[15px] leading-relaxed text-gray-700">
             NGOs, research groups and departments: we help standardise and document your data. You choose how it is shared
@@ -390,7 +391,7 @@ const textLink = 'font-semibold text-primary-700 hover:text-primary-900';
             Contribute data
           </a>
         </div>
-        <div class="flex-[1_1_300px] p-7 rounded-2xl bg-primary-50 flex flex-col gap-2.5">
+        <div data-reveal class="flex-[1_1_300px] p-7 rounded-2xl bg-primary-50 flex flex-col gap-2.5">
           <h3 class="m-0 text-[21px] font-bold">Request a dataset</h3>
           <p class="m-0 text-[15px] leading-relaxed text-gray-700">
             Can’t find it? Tell us what you need and for which place and years. We’ll let you know if we can add it.

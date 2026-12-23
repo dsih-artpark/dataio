@@ -6,6 +6,7 @@ import { ApiRequestError, api } from '../../lib/api';
 import { ChangelogEntryForm, emptyChangelogDraft, isChangelogComplete, mergeSuggestedRows } from './ChangelogEntryForm';
 import type {
   ChangelogDraft,
+  ChangeRow,
   AdminDatasetDetail,
   AdminDatasetPackagePreview,
   AdminDatasetSummary,
@@ -180,6 +181,11 @@ export default function DatasetAdminManager({
   const [importChangelog, setImportChangelog] = useState<ChangelogDraft>(emptyChangelogDraft());
   // The dataset the changelog form was filled in for; another dataset starts it fresh.
   const [importChangelogFor, setImportChangelogFor] = useState<string | null>(null);
+  // The last preview's suggested rows, so the next preview can drop the ones that went stale (DIO-76).
+  // A ref, so a preview always merges against the suggestions the form was last filled from.
+  const importSuggestedRowsRef = useRef<ChangeRow[]>([]);
+  // Counts preview requests; only the newest one's answer is used.
+  const importPreviewSeqRef = useRef(0);
   const [importReplaceConfirmed, setImportReplaceConfirmed] = useState(false);
   const [deleteVerificationCode, setDeleteVerificationCode] = useState('');
   const [deleteConfirmationDatasetId, setDeleteConfirmationDatasetId] = useState('');
@@ -706,6 +712,7 @@ export default function DatasetAdminManager({
     if (!importInfoFile || !importMetadataFile) return;
     setErrorMessage('');
     setStatusMessage('');
+    const seq = ++importPreviewSeqRef.current;
     try {
       const preview = await api.adminPreviewDatasetImport({
         infoFile: importInfoFile,
@@ -716,17 +723,25 @@ export default function DatasetAdminManager({
         bucketType: STANDARDISED_BUCKET,
         replaceExisting: importReplaceExisting,
       });
+      // A newer preview was started while this one ran: its answer wins.
+      if (seq !== importPreviewSeqRef.current) return;
       applyImportPreview(preview);
       setImportReplaceConfirmed(false);
       if (preview.replace) {
         const suggested = preview.replace.suggested_changes ?? [];
+        const previousSuggested = importSuggestedRowsRef.current;
         const sameDataset = preview.replace.dataset_id === importChangelogFor;
-        setImportChangelog((current) =>
-          sameDataset
-            ? { ...current, changes: mergeSuggestedRows(current.changes, suggested) }
-            : { ...emptyChangelogDraft(), changes: suggested }
-        );
+        // Preact runs this updater as soon as it is called, so `tracked` is set
+        // before the ref below; if it didn't, all suggestions would be tracked.
+        let tracked = suggested;
+        setImportChangelog((current) => {
+          if (!sameDataset) return { ...emptyChangelogDraft(), changes: suggested };
+          const merged = mergeSuggestedRows(current.changes, suggested, previousSuggested);
+          tracked = merged.tracked;
+          return { ...current, changes: merged.rows };
+        });
         setImportChangelogFor(preview.replace.dataset_id);
+        importSuggestedRowsRef.current = tracked;
       }
       setStatusMessage(
         preview.can_import
@@ -734,6 +749,7 @@ export default function DatasetAdminManager({
           : 'Package preview loaded. Review findings before importing.'
       );
     } catch (err) {
+      if (seq !== importPreviewSeqRef.current) return;
       setErrorMessage(err instanceof Error ? err.message : 'Failed to preview dataset package');
     }
   };
@@ -764,6 +780,7 @@ export default function DatasetAdminManager({
       );
       setImportChangelog(emptyChangelogDraft());
       setImportChangelogFor(null);
+      importSuggestedRowsRef.current = [];
       setSelectedDatasetId(response.dataset_id);
       setImportPreview(null);
       setImportReplaceConfirmed(false);

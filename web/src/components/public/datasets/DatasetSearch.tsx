@@ -328,9 +328,9 @@ export default function DatasetSearch() {
             </button>
           </form>
           <p class="m-0 text-sm text-gray-600">
-            Searches titles, descriptions, column names, sources and tags. To ask a question in plain words, use the{' '}
+            Searches titles, descriptions, column names, sources and tags. To ask a question in plain words, ask{' '}
             <button type="button" onClick={() => openAssistant()} class="p-0 border-0 bg-transparent font-semibold text-primary-700 hover:text-primary-900 underline-offset-2 hover:underline">
-              data assistant
+              Mitra, the data assistant
             </button>
             .
           </p>
@@ -354,7 +354,7 @@ export default function DatasetSearch() {
         <aside
           id="filters-panel"
           aria-label="Filters"
-          class={`${filtersOpen ? 'flex' : 'hidden'} lg:flex flex-[1_1_280px] lg:max-w-[320px] min-w-0 bg-white border border-gray-200 rounded-[14px] p-5 flex-col gap-[22px]`}
+          class={`${filtersOpen ? 'flex' : 'hidden'} lg:flex flex-[1_1_280px] lg:max-w-[320px] min-w-0 bg-white border border-gray-200 rounded-[14px] p-5 flex-col gap-[22px] lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto lg:[&>*]:shrink-0`}
         >
           <div class="flex justify-between items-center">
             <h2 class="m-0 text-base font-bold">Filters</h2>
@@ -492,7 +492,7 @@ export default function DatasetSearch() {
               onInput={(event) => setSourceQuery((event.target as HTMLInputElement).value)}
               class={input}
             />
-            <div class={showAllSources ? 'max-h-80 overflow-y-auto flex flex-col gap-2.5 pr-1' : 'flex flex-col gap-2.5'}>
+            <div class={showAllSources ? 'max-h-80 overflow-y-auto lg:max-h-none lg:overflow-visible flex flex-col gap-2.5 pr-1' : 'flex flex-col gap-2.5'}>
               {visibleOwners.map((owner) => (
                 <label key={owner.id} class="flex items-start gap-2.5 text-[15px] text-gray-900 cursor-pointer">
                   <input
@@ -694,7 +694,7 @@ export default function DatasetSearch() {
             <div class="flex-[1_1_360px] flex flex-col gap-1.5">
               <h2 class="m-0 text-[17px] font-bold text-gray-900">Can’t find what you need?</h2>
               <p class="m-0 text-[15px] leading-relaxed text-gray-700">
-                Describe it in plain words and the data assistant will suggest datasets, or tell us what’s missing.
+                Describe it in plain words and Mitra, the data assistant, will suggest datasets, or tell us what’s missing.
               </p>
             </div>
             <div class="flex flex-wrap gap-2.5">

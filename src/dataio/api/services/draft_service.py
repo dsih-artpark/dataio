@@ -38,6 +38,7 @@ from dataio.api.services.field_inference import infer_fixed_column_description, 
 from dataio.api.services.manifest_v2_conversion import convert_v2_manifest_to_contract
 from dataio.api.services.openrouter_draft_client import OpenRouterDraftClient
 from dataio.validate.sdk import DataIOValidator
+from dataio.validate.validators.metadata import TABLE_NAME_RE
 
 logger = logging.getLogger(__name__)
 
@@ -692,6 +693,19 @@ def build_csv_paths_by_table(csv_paths: list[str]) -> dict[str, str]:
     no error, and the curator would have no idea a table went missing.
     """
     stems = [Path(p).stem for p in csv_paths]
+    # The table name is the filename, so it must pass the validator's table-name
+    # rule here: a draft can't rename a table later, so a bad name would only
+    # fail at upload with no way to fix the draft.
+    invalid = sorted({stem for stem in stems if not TABLE_NAME_RE.fullmatch(stem)})
+    if invalid:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"CSV filename(s) can't be used as table names: {', '.join(invalid)}. "
+                "Rename each file to lowercase letters and digits joined by single hyphens, "
+                "e.g. state-wise-milk-production.csv (no underscores, spaces or capitals)."
+            ),
+        )
     duplicates = sorted({stem for stem in stems if stems.count(stem) > 1})
     if duplicates:
         raise HTTPException(

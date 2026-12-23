@@ -3,7 +3,7 @@
 **Data and AI Commons for One Health**
 Run by ARTPARK (AI & Robotics Technology Park), IISc Bengaluru.
 
-Last updated: 12 December 2026
+Last updated: 23 December 2026
 
 ---
 
@@ -18,6 +18,7 @@ This policy is about **personal data of people who use the platform**. It does n
 | When | What we collect | Why |
 | --- | --- | --- |
 | **You browse the site** | Nothing that identifies you. Our servers keep standard technical logs (IP address, browser type, page requested, time). | To keep the site running and secure. |
+| **You ask for a download code** | Your **email address**, your **IP address**, and when you asked. | To send you the code, limit how many can be sent, and stop misuse. |
 | **You download an Open dataset without an account** | Your **email address**; a **random visitor ID** stored in a cookie; the dataset; the date and time; when you accepted the terms and licence; your **IP address** and browser type. | To understand how many people use each dataset, to contact you about corrections or updates to data you downloaded, to record that you accepted its licence, and to apply download limits and stop misuse. |
 | **You request access to a dataset** | Name, email, organisation, organisation type, what you will use the data for, your consent, IP address and browser type. | To decide your request, contact you about it, and keep a record of who was given access and why. |
 | **You create an account or sign in** | Email address, display name, and sign-in details: an email code, or your Google or GitHub account email, or passkey data. | To give you an account and keep it secure. |
@@ -36,6 +37,7 @@ We don't sell personal data. We don't use it for advertising. We don't build pro
 | `oauth_state_*`, `oauth_next_*` | Cookie, essential | Protects Google or GitHub sign-in, and returns you to the right page. | 10 minutes |
 | `access_token`, `post_login_redirect` | Browser session storage, essential | Your current sign-in, and the page to return to after signing in. | Until you close the tab |
 | `dataio_visitor` | Cookie, only with your agreement | A random ID that remembers you agreed to the terms, so signed-out downloads don't ask again, and lets us count unique downloaders. | About 12 months |
+| `dataio.datasetView` | Browser local storage, preference | Remembers whether you view datasets as tiles or cards. | Until you clear your browser storage |
 
 We don't use third-party advertising or tracking cookies.
 

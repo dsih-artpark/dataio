@@ -924,6 +924,7 @@ PUBLIC_CHAT_MESSAGE_CHARS = 2000
 
 
 PUBLIC_DOWNLOAD_CODES_PER_HOUR = int(os.getenv("PUBLIC_DOWNLOAD_CODES_PER_HOUR", "10"))
+PUBLIC_DOWNLOAD_CODES_PER_IP_PER_DAY = int(os.getenv("PUBLIC_DOWNLOAD_CODES_PER_IP_PER_DAY", "20"))
 
 
 class PublicDownloadRequest(BaseModel):
@@ -957,6 +958,9 @@ async def send_public_download_code(dataset_id: str, body: PublicDownloadCodeReq
     if not PUBLIC_DOWNLOADS_ENABLED:
         raise HTTPException(status_code=403, detail=SIGN_IN_TO_DOWNLOAD)
     enforce_ip_rate_limit(request, "download_code", PUBLIC_DOWNLOAD_CODES_PER_HOUR, 3600)
+    enforce_ip_rate_limit(
+        request, "download_code_day", PUBLIC_DOWNLOAD_CODES_PER_IP_PER_DAY, 86400, block_seconds=3600
+    )
     return PublicAccessService().send_download_code(dataset_id, str(body.email), body.accept_terms)
 
 

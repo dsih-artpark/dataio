@@ -32,6 +32,18 @@ function SignInToDownload(): VNode {
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
+/** The API refuses a second code for the same address within this time. */
+const RESEND_WAIT_MS = 60_000;
+
+/** A code that was emailed and not used yet, kept while the pop-up is closed. */
+interface PendingCode {
+  datasetId: string;
+  email: string;
+  codeLength: number;
+  sentAt: number;
+  expiresAt: number;
+}
+
 interface DownloadTarget {
   ds_id: string;
   title: string;
@@ -49,6 +61,7 @@ export function useDatasetDownload(dataset: DownloadTarget | null) {
   const [error, setError] = useState<string | null>(null);
   const [signInNeeded, setSignInNeeded] = useState(false);
   const [asking, setAsking] = useState(false);
+  const [pending, setPending] = useState<PendingCode | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
 
   const run = async (mode: 'open' | 'signed-in', proof?: OpenDownloadProof, onLinks?: () => void) => {
@@ -62,6 +75,7 @@ export function useDatasetDownload(dataset: DownloadTarget | null) {
     } catch (err) {
       if (err instanceof ConsentRequiredError) {
         returnFocus.current = document.activeElement as HTMLElement | null;
+        setPending((sent) => (sent && sent.expiresAt > Date.now() ? sent : null));
         setAsking(true);
         return false;
       }
@@ -92,6 +106,9 @@ export function useDatasetDownload(dataset: DownloadTarget | null) {
       dataset={dataset}
       busy={downloading}
       error={error}
+      // The visitor agreed to this dataset's licence, so never carry a code over to another one.
+      pending={pending?.datasetId === dataset.ds_id ? pending : null}
+      onPending={setPending}
       onCancel={close}
       onSubmit={async (proof) => {
         // Once the links are issued the code is spent and the cookie is set, so
@@ -101,7 +118,10 @@ export function useDatasetDownload(dataset: DownloadTarget | null) {
         const done = await run('open', proof, () => {
           codeSpent = true;
         });
-        if (done || codeSpent) close();
+        if (done || codeSpent) {
+          setPending(null);
+          close();
+        }
       }}
     />
   ) : null;
@@ -115,20 +135,31 @@ interface ConsentDialogProps {
   dataset: DownloadTarget;
   busy: boolean;
   error: string | null;
+  pending: PendingCode | null;
+  onPending: (pending: PendingCode | null) => void;
   onCancel: () => void;
   onSubmit: (proof: OpenDownloadProof) => void;
 }
 
-function ConsentDialog({ dataset, busy, error, onCancel, onSubmit }: ConsentDialogProps): VNode {
-  const [email, setEmail] = useState('');
-  const [agreed, setAgreed] = useState(false);
+function ConsentDialog({
+  dataset,
+  busy,
+  error,
+  pending,
+  onPending,
+  onCancel,
+  onSubmit,
+}: ConsentDialogProps): VNode {
+  const [email, setEmail] = useState(pending?.email ?? '');
+  const [agreed, setAgreed] = useState(pending !== null);
   const [problem, setProblem] = useState<string | null>(null);
   // Step 2: the code was sent to `sentTo`; the visitor types it in.
-  const [sentTo, setSentTo] = useState<string | null>(null);
+  const sentTo = pending?.email ?? null;
+  const codeLength = pending?.codeLength ?? 6;
   const [code, setCode] = useState('');
-  const [codeLength, setCodeLength] = useState(6);
   const [sending, setSending] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [now, setNow] = useState(Date.now);
+  const resendIn = pending ? Math.max(0, Math.ceil((pending.sentAt + RESEND_WAIT_MS - now) / 1000)) : 0;
   // The download error from the hook belongs to the last code tried; hide it
   // once a new code is sent or the email is changed.
   const [hideError, setHideError] = useState(false);
@@ -160,17 +191,29 @@ function ConsentDialog({ dataset, busy, error, onCancel, onSubmit }: ConsentDial
     return () => document.removeEventListener('keydown', onKey);
   }, []);
 
+  // Count down until a new code can be asked for.
+  useEffect(() => {
+    if (!resendIn) return;
+    const timer = setTimeout(() => setNow(Date.now()), 1000);
+    return () => clearTimeout(timer);
+  }, [resendIn, now]);
+
   const sendCode = async (address: string) => {
     setSending(true);
     setProblem(null);
-    setNotice(null);
     setHideError(true);
     try {
       const { code_length, expires_in_minutes } = await api.sendDownloadCode(dataset.ds_id, address);
-      setSentTo(address);
+      const sentAt = Date.now();
+      setNow(sentAt);
       setCode('');
-      setCodeLength(code_length);
-      setNotice(`We’ve sent a ${code_length}-digit code to ${address}. It expires in ${expires_in_minutes} minutes.`);
+      onPending({
+        datasetId: dataset.ds_id,
+        email: address,
+        codeLength: code_length,
+        sentAt,
+        expiresAt: sentAt + expires_in_minutes * 60_000,
+      });
     } catch (err) {
       setProblem(err instanceof Error ? err.message : 'We couldn’t send the code. Please try again.');
     } finally {
@@ -198,10 +241,9 @@ function ConsentDialog({ dataset, busy, error, onCancel, onSubmit }: ConsentDial
   };
 
   const changeEmail = () => {
-    setSentTo(null);
+    onPending(null);
     setCode('');
     setProblem(null);
-    setNotice(null);
   };
 
   const message = problem ?? (sentTo && !hideError ? error : null);
@@ -213,7 +255,11 @@ function ConsentDialog({ dataset, busy, error, onCancel, onSubmit }: ConsentDial
   // In <body>, so no card or island around the button can stack it under the
   // header or the assistant button.
   return createPortal(
-    <div class="fixed inset-0 z-40 flex items-center justify-center p-4 bg-gray-900/50" onClick={(e) => e.target === e.currentTarget && onCancel()}>
+    // At the code step a stray click must not close it: the visitor is busy in their inbox.
+    <div
+      class="fixed inset-0 z-40 flex items-center justify-center p-4 bg-gray-900/50"
+      onClick={(e) => e.target === e.currentTarget && !sentTo && onCancel()}
+    >
       <div
         ref={panel}
         role="dialog"
@@ -233,13 +279,12 @@ function ConsentDialog({ dataset, busy, error, onCancel, onSubmit }: ConsentDial
             </p>
           </div>
 
-          {sentTo ? (
+          {pending ? (
             <>
-              {notice && (
-                <p role="status" class="m-0 text-[15px] leading-relaxed text-gray-700">
-                  {notice}
-                </p>
-              )}
+              <p role="status" class="m-0 text-[15px] leading-relaxed text-gray-700">
+                We’ve sent a {codeLength}-digit code to {pending.email}. It expires at{' '}
+                {new Date(pending.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.
+              </p>
               <label class="flex flex-col gap-1.5 text-sm font-semibold text-gray-700">
                 Code from the email *
                 <input
@@ -257,8 +302,13 @@ function ConsentDialog({ dataset, busy, error, onCancel, onSubmit }: ConsentDial
               </label>
               <p class="m-0 flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-gray-600">
                 <span>Can’t find it? Check your spam folder.</span>
-                <button type="button" disabled={busyAny} onClick={() => void sendCode(sentTo)} class={`${link} disabled:opacity-60`}>
-                  Send a new code
+                <button
+                  type="button"
+                  disabled={busyAny || resendIn > 0}
+                  onClick={() => void sendCode(pending.email)}
+                  class={`${link} disabled:opacity-60`}
+                >
+                  Send a new code{resendIn > 0 && ` (${resendIn}s)`}
                 </button>
                 <button type="button" disabled={busyAny} onClick={changeEmail} class={`${link} disabled:opacity-60`}>
                   Use a different email

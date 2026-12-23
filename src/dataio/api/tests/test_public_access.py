@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
@@ -192,6 +193,9 @@ class FakeEmail:
     def send_email(self, to_email, subject, html_body, text_body=None):
         FakeEmail.sent.append({"to": to_email, "subject": subject, "text": text_body, "html": html_body})
         return True
+
+
+REAL_IP_RATE_LIMIT = security.enforce_ip_rate_limit
 
 
 @pytest.fixture()
@@ -609,6 +613,56 @@ def test_download_code_route(db, downloads_on):
     assert response.json()["sent"] is True
     assert response.json()["code_length"] == otp_module.OTP_LENGTH
     assert [mail["to"] for mail in FakeEmail.sent] == ["asha@example.org"]
+
+
+@requires_postgres
+def test_refused_resends_do_not_use_up_the_hourly_limit(db):
+    service = PublicAccessService()
+    email = "asha@example.org"
+    service.send_download_code("EP0001DS0001", email, accept_terms=True)
+    first_code = re.search(r"\d{6}", FakeEmail.sent[0]["subject"]).group()
+    for _ in range(access_module.DOWNLOAD_CODES_PER_EMAIL_PER_HOUR + 1):  # too soon
+        with pytest.raises(HTTPException) as error:
+            service.send_download_code("EP0001DS0001", email, accept_terms=True)
+        assert error.value.status_code == 429
+        assert "Please wait" in error.value.detail
+    # A refused resend leaves the code already in the inbox working.
+    assert otp_module.verify_otp(email, first_code, purpose="download")
+    service.send_download_code("EP0001DS0001", email, accept_terms=True)
+    assert len(FakeEmail.sent) == 2
+
+
+@requires_postgres
+def test_one_ip_gets_a_limited_number_of_codes_a_day(db, downloads_on, monkeypatch):
+    web_module = importlib.import_module("dataio.api.routers.web")
+    monkeypatch.setattr(security, "enforce_ip_rate_limit", REAL_IP_RATE_LIMIT)
+    monkeypatch.setattr(web_module, "PUBLIC_DOWNLOAD_CODES_PER_IP_PER_DAY", 2)
+    client = TestClient(importlib.import_module("dataio.api").app)
+    url = "/api/v1/web/public/datasets/EP0001DS0001/download-code"
+    responses = [
+        client.post(url, json={"email": f"{name}@example.org", "accept_terms": True})
+        for name in ("asha", "ravi", "meera", "john")
+    ]
+    assert [response.status_code for response in responses] == [200, 200, 429, 429]
+    # A shared office or campus address is asked to wait an hour, not a whole day.
+    assert int(re.search(r"\d+", responses[2].json()["detail"]).group()) <= 3600
+    session = db()
+    total = session.query(AuthRateLimit).filter(AuthRateLimit.action == "public:download_code_total").one()
+    assert total.attempt_count == 2  # a blocked IP does not use up the site's daily total
+    session.close()
+
+
+@requires_postgres
+def test_reaching_the_site_daily_cap_is_logged_as_an_error(db, monkeypatch, caplog):
+    monkeypatch.setattr(access_module, "DOWNLOAD_CODES_PER_DAY_TOTAL", 1)
+    service = PublicAccessService()
+    service.send_download_code("EP0001DS0001", "asha@example.org", accept_terms=True)
+    assert not [record for record in caplog.records if record.levelname == "ERROR"]
+    with pytest.raises(HTTPException) as error:
+        service.send_download_code("EP0001DS0001", "ravi@example.org", accept_terms=True)
+    assert error.value.status_code == 429
+    assert any("daily limit" in record.getMessage() for record in caplog.records if record.levelname == "ERROR")
+
 
 @requires_postgres
 def test_unknown_dataset_is_404(db):

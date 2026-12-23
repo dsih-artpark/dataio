@@ -49,6 +49,34 @@ def hash_otp_code(email: str, purpose: str, code: str) -> str:
     return f"{OTP_HASH_PREFIX}{digest}"
 
 
+def check_resend_cooldown(session, email: str, purpose: str) -> None:
+    """Raise ValueError if a code went to this address too recently to send another."""
+    recent_cutoff = datetime.now(timezone.utc) - timedelta(minutes=OTP_RATE_LIMIT_MINUTES)
+    recent_otp = (
+        session.query(OTPToken)
+        .filter(
+            OTPToken.email == email,
+            OTPToken.purpose == purpose,
+            OTPToken.created_at > recent_cutoff,
+            OTPToken.used_at.is_(None),
+        )
+        .first()
+    )
+
+    if recent_otp:
+        # Handle timezone-naive datetimes from database
+        created_at = recent_otp.created_at
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
+        time_remaining = (
+            created_at + timedelta(minutes=OTP_RATE_LIMIT_MINUTES)
+        ) - datetime.now(timezone.utc)
+        seconds = max(0, ceil(time_remaining.total_seconds()))
+        raise ValueError(
+            f"Please wait {seconds} seconds before requesting another code"
+        )
+
+
 def create_otp(
     email: str,
     purpose: str = "login",
@@ -74,31 +102,7 @@ def create_otp(
     """
     session = DBSession()
     try:
-        # Check for recent OTP requests (rate limiting)
-        recent_cutoff = datetime.now(timezone.utc) - timedelta(minutes=OTP_RATE_LIMIT_MINUTES)
-        recent_otp = (
-            session.query(OTPToken)
-            .filter(
-                OTPToken.email == email,
-                OTPToken.purpose == purpose,
-                OTPToken.created_at > recent_cutoff,
-                OTPToken.used_at.is_(None),
-            )
-            .first()
-        )
-
-        if recent_otp:
-            # Handle timezone-naive datetimes from database
-            created_at = recent_otp.created_at
-            if created_at.tzinfo is None:
-                created_at = created_at.replace(tzinfo=timezone.utc)
-            time_remaining = (
-                created_at + timedelta(minutes=OTP_RATE_LIMIT_MINUTES)
-            ) - datetime.now(timezone.utc)
-            seconds = max(0, ceil(time_remaining.total_seconds()))
-            raise ValueError(
-                f"Please wait {seconds} seconds before requesting another code"
-            )
+        check_resend_cooldown(session, email, purpose)
 
         # Invalidate any existing unused OTPs for this email/purpose
         session.query(OTPToken).filter(

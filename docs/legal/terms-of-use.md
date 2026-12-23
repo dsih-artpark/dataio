@@ -3,13 +3,13 @@
 **Data and AI Commons for One Health**
 Run by ARTPARK (AI & Robotics Technology Park), IISc Bengaluru.
 
-Last updated: 12 December 2026
+Last updated: 23 December 2026
 
 ---
 
 ## 1. About these terms
 
-These terms apply when you use the Data and AI Commons for One Health website, its API, Python SDK, command-line tool, and data assistant (together, "the platform"). By using the platform, or by ticking "I agree" when you download a dataset or create an account, you accept these terms.
+These terms apply when you use the Data and AI Commons for One Health website, its API, Python SDK, command-line tool, and data assistant (together, "the platform"). By using the platform, or by ticking "I agree" when you download a dataset, you accept these terms.
 
 The platform is run by ARTPARK (AI & Robotics Technology Park), registered as I-Hub for Robotics and Autonomous Systems Innovation Foundation, Ground Floor, Entrepreneurship Building, Indian Institute of Science, Bengaluru 560012.
 
@@ -46,14 +46,14 @@ You agree to give a real email address that you control.
 
 ## 5. Dataset licences and credit
 
-- **Each dataset has its own licence**, shown on its page, for example CC BY 4.0. That licence controls how you may use, share and adapt the data. These terms add to it but don't replace it.
+- **Each dataset has its own licence**, shown on its page, for example CC BY 4.0. That licence controls how you may use, share and adapt the data. These terms add to it but don't replace it. If a dataset shows no licence, contact us before reusing or sharing it.
 - **Credit the source** named on the dataset page, and this platform, when you publish or share work that uses the data. Example wording: *"Source: [data source], via the Data and AI Commons for One Health (ARTPARK, IISc)."*
 - Many datasets come from government departments and other organisations. Their own terms may also apply. Where we know of them, we link to them on the dataset page.
 - The platform's **software** is open source under the GNU Affero General Public License v3.0 (AGPL-3.0). That licence covers the code, not the data.
 
 ## 6. Synthetic previews
 
-For View only datasets, the preview is **synthetic**. Place names, codes and dates are real, but the numbers are random, and other text is hidden. Synthetic previews show the shape of the data only. **Don't use them for analysis or decisions, and don't present them as real data.**
+For View only datasets, the preview is **synthetic**. Column names and listed category values are real. Everything else, including numbers and dates, is made up, and free text is hidden. Synthetic previews show the shape of the data only. **Don't use them for analysis or decisions, and don't present them as real data.**
 
 ## 7. The data assistant
 

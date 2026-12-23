@@ -227,6 +227,14 @@ class PublicAccessService(BaseService):
             session.close()
 
         email = email.strip().lower()
+        # Refuse a too-soon resend before counting it against the limits below.
+        session = DBSession()
+        try:
+            otp_module.check_resend_cooldown(session, email, "download")
+        except ValueError as error:
+            raise HTTPException(status_code=429, detail=str(error))
+        finally:
+            session.close()
         enforce_rate_limit(
             "public:download_code_email",
             _mailbox(email),
@@ -235,14 +243,19 @@ class PublicAccessService(BaseService):
             block_seconds=3600,
             fail_closed=True,
         )
-        enforce_rate_limit(
-            "public:download_code_total",
-            "all",
-            DOWNLOAD_CODES_PER_DAY_TOTAL,
-            window_seconds=86400,
-            block_seconds=3600,
-            fail_closed=True,
-        )
+        try:
+            enforce_rate_limit(
+                "public:download_code_total",
+                "all",
+                DOWNLOAD_CODES_PER_DAY_TOTAL,
+                window_seconds=86400,
+                block_seconds=3600,
+                fail_closed=True,
+            )
+        except HTTPException as error:
+            if error.status_code == 429:
+                self.logger.error("The site-wide daily limit of download codes is reached")
+            raise
         try:
             code, token = otp_module.create_otp(email, purpose="download")
         except ValueError as error:

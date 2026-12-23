@@ -24,6 +24,7 @@ Covers:
   refresh and logout, cleared on logout, never in a JSON reply,
 - start: silent shortcut when already logged in, unsafe `next` values,
 - callback: silent failure, bad state and errors never show an error page,
+- callback: only a cancel (access_denied) keeps the session; any other error ends it,
 - back-channel logout ends only the matching Keycloak session.
 """
 
@@ -1049,21 +1050,79 @@ def cleared(response, name) -> bool:
     return any(c.startswith(f"{name}=") and "max-age=0" in c.lower() for c in set_cookies(response))
 
 
-@pytest.mark.parametrize(
-    "query",
-    ["error=access_denied&state=state-1", "state=state-1"],
-    ids=["cancelled", "no-code"],
-)
-def test_callback_cancelled_opens_the_wanted_page_and_keeps_the_session(query):
+def test_callback_cancelled_opens_the_wanted_page_and_keeps_the_session():
     stub = use_stub(CallbackStub())
     start_trip()
     client.cookies.set(web.REFRESH_COOKIE_NAME, "someones-session")
-    response = client.get(f"/api/v1/web/auth/oauth/keycloak/callback?{query}", follow_redirects=False)
+    response = client.get(
+        "/api/v1/web/auth/oauth/keycloak/callback?error=access_denied&state=state-1", follow_redirects=False
+    )
     assert response.status_code == 302
     assert response.headers["location"] == f"{FRONTEND}/dataset?id=7"
     assert stub.calls == 0
     assert stub.ended == []
     assert not cleared(response, web.REFRESH_COOKIE_NAME)
+    assert not cleared(response, web.KEYCLOAK_COOKIE_NAME)
+
+
+def assert_failed_login(response, stub):
+    """The login page with the general error, and nobody logged in any more."""
+    assert response.status_code == 302
+    assert response.headers["location"] == (
+        f"{FRONTEND}/login?login=oauth#" + urlencode({"error": "artpark_login_failed", "next": "/dataset?id=7"})
+    )
+    assert stub.calls == 0
+    assert stub.ended == ["someone-elses-session"]
+    assert stub.end_reasons == ["artpark_login_failed"]
+    for name in (web.REFRESH_COOKIE_NAME, web.KEYCLOAK_COOKIE_NAME, "oauth_state_keycloak", "oauth_nonce_keycloak"):
+        assert cleared(response, name), name
+
+
+@pytest.mark.parametrize(
+    "query, logged",
+    [
+        ("error=server_error", "server_error"),
+        ("error=temporarily_unavailable", "temporarily_unavailable"),
+        ("error=invalid_request", "invalid_request"),
+        ("error=unauthorized_client", "unauthorized_client"),
+        ("error=invalid_scope", "invalid_scope"),
+        ("error=never_seen_before", "never_seen_before"),
+        ("error=server_error&code=c-1", "server_error"),
+        ("", "missing code"),
+        ("code=", "missing code"),
+    ],
+    ids=[
+        "server-error", "unavailable", "invalid-request", "unauthorized-client", "invalid-scope",
+        "unknown-error", "error-with-code", "no-code", "empty-code",
+    ],
+)
+def test_callback_failed_login_ends_the_session_and_says_so(caplog, query, logged):
+    # Only access_denied is a cancel. After any other error the session in this
+    # browser may be another person's, so it must not simply go on.
+    stub = use_stub(CallbackStub())
+    start_trip()
+    client.cookies.set(web.REFRESH_COOKIE_NAME, "someone-elses-session")
+    with caplog.at_level(logging.WARNING, logger=web.__name__):
+        response = client.get(
+            f"/api/v1/web/auth/oauth/keycloak/callback?state=state-1&{query}", follow_redirects=False
+        )
+    assert_failed_login(response, stub)
+    assert logged in caplog.text
+
+
+def test_callback_error_text_cannot_fake_or_flood_the_log(caplog):
+    use_stub(CallbackStub())
+    start_trip()
+    with caplog.at_level(logging.WARNING, logger=web.__name__):
+        client.get(
+            "/api/v1/web/auth/oauth/keycloak/callback",
+            params={"state": "state-1", "error": "x\nFAKE LOG LINE" + "y" * 5000},
+            follow_redirects=False,
+        )
+    messages = [r.getMessage() for r in caplog.records if r.name == web.__name__]
+    assert len(messages) == 1
+    assert "\n" not in messages[0]
+    assert len(messages[0]) < 250
 
 
 def test_callback_success_ends_the_session_this_browser_had():
@@ -1196,13 +1255,17 @@ def test_every_login_error_code_has_a_message_on_the_login_page():
         assert f"{code}:" in login_form, code
 
 
-def test_callback_without_nonce_cookie_opens_the_page_logged_out():
+def test_callback_without_nonce_cookie_is_a_failed_login(caplog):
     stub = use_stub(CallbackStub())
     start_trip()
     client.cookies.delete("oauth_nonce_keycloak")
-    response = client.get("/api/v1/web/auth/oauth/keycloak/callback?code=c-1&state=state-1", follow_redirects=False)
-    assert response.headers["location"] == f"{FRONTEND}/dataset?id=7"
-    assert stub.calls == 0
+    client.cookies.set(web.REFRESH_COOKIE_NAME, "someone-elses-session")
+    with caplog.at_level(logging.WARNING, logger=web.__name__):
+        response = client.get(
+            "/api/v1/web/auth/oauth/keycloak/callback?code=c-1&state=state-1", follow_redirects=False
+        )
+    assert_failed_login(response, stub)
+    assert "missing nonce cookie" in caplog.text
 
 
 def test_callback_passes_the_nonce_to_the_service():

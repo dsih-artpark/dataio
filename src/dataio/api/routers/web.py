@@ -574,6 +574,9 @@ _SILENT_LOGIN_ERRORS = {
     "account_selection_required",
 }
 
+# The user said no on Keycloak's page. The only error that leaves the session alone.
+_LOGIN_CANCELLED_ERROR = "access_denied"
+
 # The login page gets a short code in `#error=`, never the text itself: it shows
 # only its own message for each code, so a crafted link cannot put words on the
 # page (web/src/components/auth/LoginForm.tsx).
@@ -643,9 +646,23 @@ def oauth_callback(
             response = _keycloak_redirect(f"{frontend_base}{_with_login_marker(next_page)}")
             clear_refresh_cookie(response)
             return response
-        if error or not code or not nonce:
+        if error == _LOGIN_CANCELLED_ERROR:
             # A cancelled login: open the wanted page, the session is left as it is.
             return _keycloak_redirect(f"{frontend_base}{next_page}")
+        if error or not code or not nonce:
+            # Anything else is a failed login (Keycloak trouble, a wrong set-up, a
+            # lost cookie). The session here may be another person's, so end it and
+            # say the login failed. `error` comes from the link: %r and the length
+            # limit keep it from faking or flooding log lines.
+            reason = error[:100] if error else ("missing code" if not code else "missing nonce cookie")
+            logger.warning("ARTPARK login failed before the code swap: %r", reason)
+            return _artpark_login_failed(
+                frontend_base,
+                LOGIN_ERROR_FALLBACK,
+                next_page,
+                request.cookies.get(REFRESH_COOKIE_NAME),
+                auth_service,
+            )
 
     if not code:
         raise HTTPException(status_code=400, detail="Missing OAuth code")

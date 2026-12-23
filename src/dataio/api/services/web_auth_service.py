@@ -1991,6 +1991,26 @@ class WebAuthService(BaseService):
         )
         return user, preferred_email, status_message
 
+    @staticmethod
+    def _continues_session(
+        browser_session: Optional[WebSession],
+        user_email: str,
+        keycloak_sid: Optional[str],
+    ) -> bool:
+        """
+        True when an ARTPARK login is the same user, in the same browser, with the same
+        Keycloak session as before.
+
+        Every link from another ARTPARK app is a full silent login. Without this check
+        each click would send a "new sign-in" email, and users would learn to ignore them.
+        """
+        return bool(
+            browser_session
+            and keycloak_sid
+            and browser_session.keycloak_sid == keycloak_sid
+            and browser_session.user_email == user_email
+        )
+
     def _finalize_oauth_login(
         self,
         provider: str,
@@ -2001,7 +2021,14 @@ class WebAuthService(BaseService):
         ip_address: Optional[str] = None,
         keycloak_sid: Optional[str] = None,
         approved_upstream: bool = False,
+        browser_session: Optional[WebSession] = None,
     ) -> dict:
+        """
+        Finish an OAuth login: find the user, check they may log in, make the session.
+
+        `browser_session` is the active session this browser already had (ARTPARK SSO
+        only). When the new login only continues it, no sign-in email is sent.
+        """
         user, matched_email, status_message = self._resolve_oauth_user(
             provider=provider,
             provider_user_id=provider_user_id,
@@ -2057,13 +2084,14 @@ class WebAuthService(BaseService):
             keycloak_sid=keycloak_sid,
         )
         auth_payload["matched_email"] = matched_email
-        self._send_sign_in_alert(
-            user_email=user.email,
-            # Users know the Keycloak login as "ARTPARK".
-            method="ARTPARK SSO" if provider == "keycloak" else f"{provider.title()} SSO",
-            ip_address=ip_address,
-            user_agent=user_agent,
-        )
+        if not self._continues_session(browser_session, user.email, keycloak_sid):
+            self._send_sign_in_alert(
+                user_email=user.email,
+                # Users know the Keycloak login as "ARTPARK".
+                method="ARTPARK SSO" if provider == "keycloak" else f"{provider.title()} SSO",
+                ip_address=ip_address,
+                user_agent=user_agent,
+            )
         record_auth_event(
             event_type=f"oauth.{provider}",
             outcome="success",
@@ -2195,6 +2223,7 @@ class WebAuthService(BaseService):
         nonce: str,
         user_agent: Optional[str] = None,
         ip_address: Optional[str] = None,
+        current_refresh_token: Optional[str] = None,
     ) -> dict:
         """
         Finish an ARTPARK (Keycloak) SSO login.
@@ -2209,6 +2238,9 @@ class WebAuthService(BaseService):
 
         The reply has `keycloak_refresh_token`. The router puts it in an HttpOnly
         cookie, so DataIO can refresh and end the Keycloak session later.
+
+        `current_refresh_token` is the DataIO refresh cookie this browser sent. It only
+        decides if this is a new sign-in worth an email, never who the user is.
 
         The passkey set-up screen is skipped, so users coming from another
         ARTPARK app land straight on the page they wanted.
@@ -2229,6 +2261,7 @@ class WebAuthService(BaseService):
             keycloak_sid=claims.get("sid"),
             # Keycloak only lets approved users in, so DataIO's email-domain check is skipped.
             approved_upstream=True,
+            browser_session=get_current_session(current_refresh_token),
         )
         result["needs_passkey"] = False
         if result.get("refresh_token") and login.refresh_token:

@@ -24,6 +24,7 @@ Covers:
   refresh and logout, cleared on logout, never in a JSON reply,
 - start: silent shortcut when already logged in, unsafe `next` values,
 - callback: silent failure, bad state and errors never show an error page,
+- sign-in email: sent for a new login, not when a link only continues the same session,
 - callback: only a cancel (access_denied) keeps the session; any other error ends it,
 - back-channel logout ends only the matching Keycloak session.
 """
@@ -1028,9 +1029,12 @@ class CallbackStub:
         self.ended.append(refresh_token)
         self.end_reasons.append(reason)
 
-    def complete_keycloak_oauth(self, code, nonce, user_agent=None, ip_address=None):
+    def complete_keycloak_oauth(
+        self, code, nonce, user_agent=None, ip_address=None, current_refresh_token=None
+    ):
         self.calls += 1
         self.nonce = nonce
+        self.current_refresh_token = current_refresh_token
         if self.error:
             raise self.error
         return self.result
@@ -1470,7 +1474,8 @@ def test_routes_that_call_keycloak_do_not_block_the_server(route):
 # --- Sign-in alert --------------------------------------------------------------
 
 
-def test_sign_in_alert_says_artpark(monkeypatch):
+def sign_in_alerts(monkeypatch, browser_session, keycloak_sid="kc-session-1", provider="keycloak"):
+    """Runs one OAuth login for ravi@artpark.in and returns the methods named in the emails sent."""
     user = auth_service_module.User(email="ravi@artpark.in", verification_status="verified", is_group=False)
     alerts = []
     service = bare_service()
@@ -1482,12 +1487,69 @@ def test_sign_in_alert_says_artpark(monkeypatch):
     monkeypatch.setattr(service, "_create_auth_payload", lambda **kwargs: {"access_token": "a"})
     monkeypatch.setattr(service, "_send_sign_in_alert", lambda **kwargs: alerts.append(kwargs["method"]))
     monkeypatch.setattr(auth_service_module, "record_auth_event", lambda **kwargs: None)
-    service._finalize_oauth_login(
-        provider="keycloak",
+    result = service._finalize_oauth_login(
+        provider=provider,
         provider_user_id="kc-user-1",
         candidate_emails=[(user.email, True)],
         provider_email=user.email,
-        keycloak_sid="kc-session-1",
+        keycloak_sid=keycloak_sid,
         approved_upstream=True,
+        browser_session=browser_session,
     )
-    assert alerts == ["ARTPARK SSO"]
+    assert result["access_token"] == "a"  # the login itself always goes on
+    return alerts
+
+
+def test_sign_in_alert_says_artpark(monkeypatch):
+    assert sign_in_alerts(monkeypatch, browser_session=None) == ["ARTPARK SSO"]
+
+
+def test_no_sign_in_alert_when_the_login_continues_the_same_session(monkeypatch):
+    # A link from another ARTPARK app: same user, same browser, same Keycloak session.
+    assert sign_in_alerts(monkeypatch, FakeSession("kc-session-1")) == []
+
+
+def test_sign_in_alert_for_another_keycloak_session(monkeypatch):
+    # The user logged out of ARTPARK and in again.
+    assert sign_in_alerts(monkeypatch, FakeSession("kc-session-0")) == ["ARTPARK SSO"]
+
+
+def test_sign_in_alert_when_the_browser_had_another_users_session(monkeypatch):
+    other = FakeSession("kc-session-1")
+    other.user_email = "mina@artpark.in"
+    assert sign_in_alerts(monkeypatch, other) == ["ARTPARK SSO"]
+
+
+def test_sign_in_alert_when_the_browser_had_a_non_sso_session(monkeypatch):
+    assert sign_in_alerts(monkeypatch, FakeSession(None)) == ["ARTPARK SSO"]
+
+
+def test_missing_session_ids_never_count_as_the_same_session(monkeypatch):
+    # Google and GitHub logins have no Keycloak session id: two Nones are not a match.
+    assert sign_in_alerts(monkeypatch, FakeSession(None), keycloak_sid=None, provider="google") == ["Google SSO"]
+
+
+def test_complete_keycloak_oauth_looks_up_the_browsers_session(monkeypatch):
+    monkeypatch.setattr(keycloak, "exchange_code", lambda code, nonce: login_result({
+        "sub": "kc-user-1", "email": "ravi@artpark.in", "email_verified": True, "sid": "kc-session-1",
+    }))
+    current = FakeSession("kc-session-1")
+    monkeypatch.setattr(
+        auth_service_module, "get_current_session", lambda token: current if token == "old-refresh" else None
+    )
+    seen = []
+    service = bare_service()
+    monkeypatch.setattr(
+        service, "_finalize_oauth_login", lambda **kwargs: seen.append(kwargs["browser_session"]) or {}
+    )
+    service.complete_keycloak_oauth(code="c", nonce="n", current_refresh_token="old-refresh")
+    service.complete_keycloak_oauth(code="c", nonce="n")
+    assert seen == [current, None]
+
+
+def test_callback_passes_the_browsers_refresh_cookie_to_the_service():
+    stub = use_stub(CallbackStub(result={"access_token": "a", "refresh_token": "r", "needs_passkey": False}))
+    start_trip()
+    client.cookies.set(web.REFRESH_COOKIE_NAME, "old-refresh")
+    client.get("/api/v1/web/auth/oauth/keycloak/callback?code=c-1&state=state-1", follow_redirects=False)
+    assert stub.current_refresh_token == "old-refresh"

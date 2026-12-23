@@ -677,6 +677,7 @@ def oauth_callback(
                 nonce=nonce,
                 user_agent=user_agent,
                 ip_address=ip_address,
+                current_refresh_token=request.cookies.get(REFRESH_COOKIE_NAME),
             )
         except HTTPException as exc:
             # For example a blocked account: show the reason on the login page.

@@ -234,7 +234,7 @@ def _warn_if_not_user_error(exc: KeycloakError, action: str) -> None:
     if exc.response_code != 400:
         logger.warning(
             "Keycloak refused to %s with HTTP %s; check the DataIO client set-up "
-            "(KEYCLOAK_CLIENT_ID, KEYCLOAK_CLIENT_SECRET)",
+            "(KEYCLOAK_URL, KEYCLOAK_REALM, KEYCLOAK_CLIENT_ID, KEYCLOAK_CLIENT_SECRET)",
             action,
             exc.response_code,
         )
@@ -295,11 +295,22 @@ def exchange_code(code: str, nonce: str) -> LoginResult:
     except KeycloakError as exc:
         if _is_user_not_approved(exc):
             raise HTTPException(status_code=403, detail=PENDING_APPROVAL) from exc
+        # The user only sees "login failed", so the log must say why.
+        if _is_keycloak_down(exc):
+            logger.warning(
+                "Keycloak not reachable or failing, could not log a user in: %s (HTTP %s)",
+                type(exc).__name__,
+                exc.response_code,
+            )
+        else:
+            _warn_if_not_user_error(exc, "log a user in")
         raise HTTPException(status_code=400, detail=LOGIN_FAILED) from exc
     except (TypeError, ValueError) as exc:
+        logger.warning("Could not log a user in: unexpected reply from Keycloak; check KEYCLOAK_URL")
         raise HTTPException(status_code=400, detail=LOGIN_FAILED) from exc
     if not isinstance(tokens, dict):
         # The library hands back raw bytes for a reply that is not JSON (a proxy error page).
+        logger.warning("Could not log a user in: Keycloak's reply was not JSON; check KEYCLOAK_URL")
         raise HTTPException(status_code=400, detail=LOGIN_FAILED)
 
     id_token = tokens.get("id_token")

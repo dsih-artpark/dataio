@@ -277,6 +277,50 @@ def test_exchange_code_non_json_reply_is_400(fake_kc):
     assert exc.value.status_code == 400
 
 
+@pytest.mark.parametrize(
+    "reply, logged",
+    [
+        (keycloak_error(401, "unauthorized_client", "Invalid client credentials"), "HTTP 401"),
+        (keycloak_error(403, "forbidden"), "HTTP 403"),
+        (keycloak_error(404, "not_found"), "HTTP 404"),
+        (keycloak_error(503, "unavailable"), "HTTP 503"),
+        (KeycloakConnectionError("Can't connect to server"), "KeycloakConnectionError"),
+        (TypeError("Unexpected response type"), "unexpected reply"),
+        (b"<html>proxy error</html>", "not JSON"),
+    ],
+    ids=["wrong-secret", "forbidden", "wrong-realm-or-url", "keycloak-503", "unreachable", "odd-reply", "not-json"],
+)
+def test_exchange_code_setup_or_keycloak_problem_is_logged(fake_kc, caplog, reply, logged):
+    # The user only sees "login failed": without a log line a wrong secret is hard to find.
+    fake_kc.token_reply = reply
+    with caplog.at_level(logging.WARNING, logger=keycloak.__name__):
+        with pytest.raises(HTTPException) as exc:
+            keycloak.exchange_code("code-1", "nonce-1")
+    assert exc.value.detail == keycloak.LOGIN_FAILED
+    assert len(caplog.records) == 1
+    assert logged in caplog.text
+
+
+def test_exchange_code_log_names_the_settings_but_never_the_values(fake_kc, caplog, monkeypatch):
+    monkeypatch.setattr(keycloak, "KEYCLOAK_CLIENT_SECRET", "top-secret-value")
+    fake_kc.token_reply = keycloak_error(401, "unauthorized_client", "Invalid client credentials")
+    with caplog.at_level(logging.DEBUG, logger=keycloak.__name__):
+        with pytest.raises(HTTPException):
+            keycloak.exchange_code("private-code", "nonce-1")
+    assert "KEYCLOAK_CLIENT_SECRET" in caplog.text
+    assert "top-secret-value" not in caplog.text
+    assert "private-code" not in caplog.text
+
+
+@pytest.mark.parametrize("description", ["Code not valid", "User disabled"])
+def test_exchange_code_refused_for_the_user_is_not_logged_as_setup_problem(fake_kc, caplog, description):
+    fake_kc.token_reply = keycloak_error(400, "invalid_grant", description)
+    with caplog.at_level(logging.WARNING, logger=keycloak.__name__):
+        with pytest.raises(HTTPException):
+            keycloak.exchange_code("code-1", "nonce-1")
+    assert caplog.records == []
+
+
 @pytest.mark.parametrize("description", ["User disabled", "Account is not enabled", "User not approved"])
 def test_exchange_code_not_approved_user_gets_pending_message(fake_kc, description):
     fake_kc.token_reply = keycloak_error(400, "invalid_grant", description)

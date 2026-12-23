@@ -160,7 +160,14 @@ class WebAuthService(BaseService):
                 ip_address=ip_address,
                 keycloak_sid=keycloak_sid,
             ).id
-        elif not renew_session(session_id, refresh_jti, expires_at, previous_refresh_token):
+        elif not renew_session(
+            session_id,
+            refresh_jti,
+            expires_at,
+            previous_refresh_token,
+            user_agent=user_agent,
+            ip_address=ip_address,
+        ):
             # Most often renewed by another request at the same time. The browser
             # may retry once with the newer cookie; a logged-out session then gets
             # the plain refusal.
@@ -578,6 +585,8 @@ class WebAuthService(BaseService):
             user=user,
             session_id=db_session.id,
             previous_refresh_token=refresh_token,
+            user_agent=user_agent,
+            ip_address=ip_address,
         )
         if new_keycloak_token:
             auth_payload["keycloak_refresh_token"] = new_keycloak_token

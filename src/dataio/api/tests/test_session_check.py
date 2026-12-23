@@ -186,8 +186,11 @@ def session_calls(monkeypatch):
         calls["created"].append(kwargs)
         return SimpleNamespace(id=uuid.UUID(SESSION_ID))
 
-    def fake_renew_session(session_id, jti, expires_at, previous_refresh_token):
+    def fake_renew_session(
+        session_id, jti, expires_at, previous_refresh_token, user_agent=None, ip_address=None
+    ):
         calls["renewed"].append(session_id)
+        calls["client"] = (user_agent, ip_address)
         calls["previous"] = previous_refresh_token
         return calls["renew_result"]
 
@@ -216,11 +219,15 @@ def test_refresh_keeps_the_same_session_row(monkeypatch, session_calls):
     revoked = []
     monkeypatch.setattr(service_module, "revoke_session", lambda token: revoked.append(token))
 
-    payload = bare_service().refresh_tokens("old-refresh-token")
+    payload = bare_service().refresh_tokens(
+        "old-refresh-token", user_agent="NewBrowser/2", ip_address="10.0.0.2"
+    )
 
     assert session_calls["created"] == []
     assert session_calls["renewed"] == [row.id]
     assert session_calls["previous"] == "old-refresh-token"
+    # The session list must show the browser and IP used now.
+    assert session_calls["client"] == ("NewBrowser/2", "10.0.0.2")
     assert revoked == []
     assert jwt_module.verify_token(payload["access_token"]).sid == SESSION_ID
     assert payload["refresh_token"] != "old-refresh-token"
@@ -242,6 +249,7 @@ class RecordingUpdateDB:
     def __init__(self, updated):
         self.updated = updated
         self.filters = []
+        self.values = {}
 
     def query(self, model):
         return self
@@ -251,6 +259,7 @@ class RecordingUpdateDB:
         return self
 
     def update(self, values, synchronize_session=False):
+        self.values = values
         return self.updated
 
     def commit(self):
@@ -271,6 +280,17 @@ def test_renew_only_updates_the_row_holding_the_old_refresh_token(monkeypatch):
     assert jwt_module.renew_session(SESSION_ID, "new-jti", jwt_module.datetime.now(), old_token) is True
     bound = [v for f in db.filters for v in f.compile().params.values()]
     assert jwt_module.hash_refresh_token_jti(old_jti) in bound
+
+
+def test_renew_saves_the_current_browser_and_ip(monkeypatch):
+    db = RecordingUpdateDB(updated=1)
+    monkeypatch.setattr(jwt_module, "DBSession", lambda: db)
+    old_token, _, _ = jwt_module.create_refresh_token(EMAIL)
+    jwt_module.renew_session(
+        SESSION_ID, "new-jti", jwt_module.datetime.now(), old_token, user_agent="NewBrowser/2", ip_address="10.0.0.2"
+    )
+    assert db.values["user_agent"] == "NewBrowser/2"
+    assert db.values["ip_address"] == "10.0.0.2"
 
 
 def test_renew_loses_the_race_when_the_row_was_already_renewed(monkeypatch):

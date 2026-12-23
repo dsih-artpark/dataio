@@ -402,12 +402,17 @@ def renew_session(
     refresh_token_jti: str,
     expires_at: datetime,
     previous_refresh_token: str,
+    user_agent: Optional[str] = None,
+    ip_address: Optional[str] = None,
 ) -> bool:
     """
     Give an active session a new refresh token, keeping the same row.
 
     Keeping the row means the session id inside every open tab's access
     token stays valid. Only a real logout or revoke ends the session.
+
+    The browser and IP address are saved again, so the session list on the account
+    page shows where the session is used now, not only where it started.
 
     The row is only updated if it still holds `previous_refresh_token`. When two
     refreshes race with the same cookie, only the first one wins. The second
@@ -439,6 +444,8 @@ def renew_session(
                     "refresh_token_jti_hash": hash_refresh_token_jti(refresh_token_jti),
                     "expires_at": expires_at,
                     "last_seen_at": datetime.now(timezone.utc),
+                    "user_agent": user_agent,
+                    "ip_address": ip_address,
                 },
                 synchronize_session=False,
             )

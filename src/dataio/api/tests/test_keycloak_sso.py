@@ -725,7 +725,7 @@ class RefreshHarness:
             auth_service_module, "revoke_session_record", lambda email, sid: self.revoked.append(sid) or True
         )
 
-        def renew(session_id, jti, expires_at, previous):
+        def renew(session_id, jti, expires_at, previous, user_agent=None, ip_address=None):
             self.renewed.append(session_id)
             return True
 

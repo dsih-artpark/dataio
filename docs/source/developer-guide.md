@@ -421,7 +421,7 @@ dataio/
 ## Next Steps
 
 - Read the [Contributing Guide](CONTRIBUTING.md) for code contribution guidelines
-- Check out the [API Reference](apidocs/index.rst) for detailed API documentation
+- Check out the [API Reference](https://dataio.artpark.ai/docs/apidocs/index.html) for detailed API documentation
 - Review existing code in the routers and services to understand patterns
 - Set up your development environment and run the test suite
 - Start with small changes to familiarize yourself with the codebase

@@ -58,7 +58,11 @@ class TabularValidator(ValidatorPlugin):
                     Finding(
                         severity="error",
                         code="missing_table_file",
-                        message="Required table has no associated file path.",
+                        message=(
+                            f"The file for required table '{table_name}' is empty."
+                            if is_inline_source
+                            else "Required table has no associated file path."
+                        ),
                         table=table_name,
                         path=f"datasetTables.{table_name}.path",
                         rule_id="required_table_file",

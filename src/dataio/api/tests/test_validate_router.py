@@ -355,6 +355,7 @@ OVERSIZED = {
     "long key": '? "' + "k" * 20_000 + '"\n: [' + ",".join(["0"] * 1_000) + "]\n",
     "long value repeated": "text: &text " + "v" * 20_000 + "\ncopies: [" + ",".join(["*text"] * 1_000) + "]\n",
     "very deep": "extra: " + "[" * 150 + "]" * 150 + "\n",
+    "extremely deep": "extra: " + "[" * 5_000 + "]" * 5_000 + "\n",
 }
 
 
@@ -425,3 +426,36 @@ def test_a_manifest_with_many_errors_is_answered_quickly():
     response = post_validate(head + fields)
     assert time.monotonic() - started < 8
     assert len(response.json()["findings"]) == 4_000
+
+
+def test_extremely_deep_json_is_refused():
+    response = post_validate("{\n\t\"extra\": " + "[" * 100_000 + "]" * 100_000 + "}")
+    assert response.status_code == 200
+    assert "too deeply nested" in response.json()["findings"][0]["message"]
+
+
+def test_a_very_long_manifest_is_refused_before_it_is_read(monkeypatch):
+    monkeypatch.setattr(yaml, "compose", lambda *_args: pytest.fail("read"))
+    response = post_validate(manifest_with_path("sample.csv") + "# " + "x" * 1_000_000 + "\n")
+    assert [f["code"] for f in response.json()["findings"]] == ["invalid_manifest"]
+    assert "too large" in response.json()["findings"][0]["message"]
+
+
+def test_the_size_limits_do_not_apply_outside_the_api():
+    codes = [f"code_{i}" for i in range(100_000)]
+    manifest = manifest_with_path("sample.csv").replace("type: int", f"type: string\n        allowedValues: {json.dumps(codes)}")
+    data_files = {"sample": "year\ncode_1\n"}
+    assert DataIOValidator().validate_tabular(manifest=manifest, data_files=data_files).status == "pass"
+    assert error_codes(post_validate(manifest, data_files=json.dumps(data_files))) == ["invalid_manifest"]
+
+
+def test_an_empty_file_for_a_required_table_is_reported_as_empty():
+    findings = post_validate(manifest_with_path("sample.csv"), data_files=json.dumps({"sample": ""})).json()["findings"]
+    assert [f["message"] for f in findings] == ["The file for required table 'sample' is empty."]
+
+
+def test_text_that_is_not_valid_unicode_is_still_checked():
+    manifest = manifest_with_path("sample.csv").replace("type: int", "type: string")
+    response = post_validate(manifest, data_files='{"sample": "year\\n\\ud800\\n"}')
+    assert response.status_code == 200
+    assert response.json()["summary"]["rows_checked"] == 1

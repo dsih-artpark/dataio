@@ -9,11 +9,14 @@ from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 from dataio.validate.contracts.models import DatasetManifest
 
-# Limits on a manifest after every alias is written out in full. The largest real
-# manifests have about 2,000 entries and 200,000 characters.
+# Limits on a manifest sent to the API: its length, then its size after every alias
+# is written out in full. The largest real manifests have about 80,000 characters,
+# or 2,000 entries and 200,000 characters written out.
+MAX_MANIFEST_LENGTH = 1_000_000
 MAX_MANIFEST_ENTRIES = 50_000
 MAX_MANIFEST_CHARACTERS = 5_000_000
 MAX_MANIFEST_DEPTH = 100
+MANIFEST_TOO_LARGE = "manifest is too large or too deeply nested"
 
 
 def load_manifest(source: str | bytes | dict[str, Any] | DatasetManifest) -> DatasetManifest:
@@ -32,28 +35,42 @@ def load_manifest(source: str | bytes | dict[str, Any] | DatasetManifest) -> Dat
     return DatasetManifest.model_validate(raw)
 
 
-def build_manifest_source_map(source: str | bytes | dict[str, Any] | DatasetManifest) -> dict[str, tuple[int, int]]:
+def build_manifest_source_map(
+    source: str | bytes | dict[str, Any] | DatasetManifest, *, limit_size: bool = False
+) -> dict[str, tuple[int, int]]:
     """Line and column of every manifest entry.
 
-    Raises ValueError when the manifest is too large once its aliases are written
-    out, so call this before load_manifest, which writes them out.
+    With `limit_size`, raises ValueError when the manifest is too large, so call
+    this before load_manifest, which writes its aliases out in full.
     """
+    try:
+        return _build_source_map(source, _ManifestSize() if limit_size else None)
+    except RecursionError:
+        raise ValueError(MANIFEST_TOO_LARGE) from None
+
+
+def _build_source_map(
+    source: str | bytes | dict[str, Any] | DatasetManifest, size: _ManifestSize | None
+) -> dict[str, tuple[int, int]]:
     if isinstance(source, DatasetManifest) or isinstance(source, dict):
         return {}
 
     text = source.decode("utf-8") if isinstance(source, bytes) else _read_text(source)
+    if size is not None and len(text) > MAX_MANIFEST_LENGTH:
+        raise ValueError(MANIFEST_TOO_LARGE)
     try:
         root = yaml.compose(text)
     except yaml.YAMLError:
         # load_manifest reads this as JSON, for example when it is indented with tabs.
-        _measure_json(json.loads(text), "", _ManifestSize())
+        if size is not None:
+            _measure_json(json.loads(text), "", size)
         return {}
 
     if root is None:
         return {}
 
     source_map: dict[str, tuple[int, int]] = {}
-    _collect_yaml_paths(root, "", source_map, _ManifestSize())
+    _collect_yaml_paths(root, "", source_map, size)
     return source_map
 
 
@@ -72,7 +89,7 @@ class _ManifestSize:
             or self.characters > MAX_MANIFEST_CHARACTERS
             or depth > MAX_MANIFEST_DEPTH
         ):
-            raise ValueError("manifest is too large or too deeply nested")
+            raise ValueError(MANIFEST_TOO_LARGE)
 
 
 def _measure_json(value: Any, prefix: str, size: _ManifestSize, depth: int = 1) -> None:
@@ -101,7 +118,7 @@ def _collect_yaml_paths(
     node: Node,
     prefix: str,
     source_map: dict[str, tuple[int, int]],
-    size: _ManifestSize,
+    size: _ManifestSize | None,
     depth: int = 1,
 ) -> None:
     if isinstance(node, MappingNode):
@@ -110,7 +127,8 @@ def _collect_yaml_paths(
                 raise ValueError("manifest keys must be plain text")
             key = str(key_node.value)
             path = f"{prefix}.{key}" if prefix else key
-            size.add(path, value_node.value, depth)
+            if size is not None:
+                size.add(path, value_node.value, depth)
             source_map[path] = (key_node.start_mark.line + 1, key_node.start_mark.column + 1)
             _collect_yaml_paths(value_node, path, source_map, size, depth + 1)
         return
@@ -118,6 +136,7 @@ def _collect_yaml_paths(
     if isinstance(node, SequenceNode):
         for index, item_node in enumerate(node.value):
             path = f"{prefix}.{index}" if prefix else str(index)
-            size.add(path, item_node.value, depth)
+            if size is not None:
+                size.add(path, item_node.value, depth)
             source_map[path] = (item_node.start_mark.line + 1, item_node.start_mark.column + 1)
             _collect_yaml_paths(item_node, path, source_map, size, depth + 1)

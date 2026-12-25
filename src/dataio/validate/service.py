@@ -40,7 +40,9 @@ class DataIOValidationService:
         source_map: dict[str, tuple[int, int]] = {}
         try:
             # First, because it refuses a manifest that is too large to load.
-            source_map = build_manifest_source_map(request.manifest_source)
+            source_map = build_manifest_source_map(
+                request.manifest_source, limit_size=not request.allow_local_files
+            )
             manifest = load_manifest(request.manifest_source)
         except ValidationError as exc:
             for finding in _validation_error_findings(exc, source_map):
@@ -108,7 +110,7 @@ def _uploaded_content_only(request: ValidationRequest) -> ValidationRequest:
     """The loaders take text as a path or as content, but bytes only as content."""
 
     def as_content(source):
-        return source.encode("utf-8") if isinstance(source, str) else source
+        return source.encode("utf-8", errors="replace") if isinstance(source, str) else source
 
     return request.model_copy(
         update={

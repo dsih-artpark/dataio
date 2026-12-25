@@ -46,6 +46,10 @@ API:
 - `POST /api/v1/validate/tabular`
 - `POST /api/v1/validate/geojson`
 
+These endpoints need an API key in the `X-API-Key` header. So does the optional
+deep check in the CLI and SDK, which reads it from `DATAIO_API_KEY`. Checks that
+run on your own computer do not need a key.
+
 ```{toctree}
 :hidden:
 

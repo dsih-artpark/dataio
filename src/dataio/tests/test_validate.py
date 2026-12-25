@@ -472,7 +472,7 @@ def test_deep_check_surfaces_clean_api_error(monkeypatch):
 
     monkeypatch.setattr(validator.session, "post", lambda *args, **kwargs: DummyResponse())
 
-    with pytest.raises(ValueError, match="deep_check API request failed"):
+    with pytest.raises(ValueError, match="deep_check API request failed.*DATAIO_API_KEY"):
         validator.validate_tabular(
             manifest=VALID_TABULAR_MANIFEST.replace("REPLACEME", "sample.csv"),
             data_files={"livestock": "state.ID,year,species,count\nstate_29,2024,cattle,10\n"},

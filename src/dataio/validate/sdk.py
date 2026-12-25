@@ -39,7 +39,12 @@ class DataIOValidator:
         full_scan: bool = True,
         max_rows: int | None = None,
         extra_column_policy: str = "warn",
+        use_manifest_paths: bool = True,
     ) -> ValidationResult:
+        """
+        `use_manifest_paths=False` checks only the tables in `data_files` and never
+        opens a file because the manifest names it.
+        """
         if deep_check:
             return self._validate_tabular_via_api(
                 manifest=manifest,
@@ -54,6 +59,7 @@ class DataIOValidator:
             full_scan=full_scan,
             max_rows=max_rows,
             extra_column_policy=extra_column_policy,
+            allow_local_files=use_manifest_paths,
         )
         return self.service.validate(request)
 
@@ -154,7 +160,8 @@ class DataIOValidator:
         except requests.RequestException as exc:
             raise ValueError(
                 "deep_check API request failed. "
-                f"Verify DATAIO_API_BASE_URL points to a DataIO API with /validate available. "
+                f"Verify DATAIO_API_BASE_URL points to a DataIO API with /validate available, "
+                "and that DATAIO_API_KEY is a valid API key. "
                 f"Original error: {exc}"
             ) from exc
 
@@ -189,6 +196,7 @@ class DataIOValidator:
         except requests.RequestException as exc:
             raise ValueError(
                 "deep_check API request failed. "
-                f"Verify DATAIO_API_BASE_URL points to a DataIO API with /validate/geojson available. "
+                f"Verify DATAIO_API_BASE_URL points to a DataIO API with /validate/geojson available, "
+                "and that DATAIO_API_KEY is a valid API key. "
                 f"Original error: {exc}"
             ) from exc

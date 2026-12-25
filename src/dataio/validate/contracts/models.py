@@ -118,7 +118,11 @@ class ValidationRequest(BaseModel):
     dataset_kind: DatasetKind
     manifest_source: str | bytes | dict[str, Any] | DatasetManifest
     data: str | bytes | dict[str, Any] | None = None
-    data_files: dict[str, str] = Field(default_factory=dict)
+    # Table name -> CSV text, CSV bytes, or a local file path.
+    data_files: dict[str, str | bytes] = Field(default_factory=dict)
+    # False: manifest paths are not opened. Set it on DataIOValidationService, which
+    # also makes sure that the text sent is read as content, never as a path.
+    allow_local_files: bool = True
     enabled_specs: list[str] = Field(default_factory=list)
     strict: bool = False
     deep_check: bool = False

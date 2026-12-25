@@ -464,6 +464,7 @@ def _validate_manifest(manifest_dict: dict, csv_paths_by_table: dict[str, str]):
         data_files=data_files,
         deep_check=False,
         full_scan=True,
+        use_manifest_paths=False,
     )
 
 

@@ -340,6 +340,7 @@ class DraftReviewService(BaseService):
         data_files = {name: csv_paths_by_table[name] for name in table_names if name in csv_paths_by_table}
         result = DataIOValidator().validate_tabular(
             manifest=manifest_yaml, data_files=data_files, deep_check=False, full_scan=True,
+            use_manifest_paths=False,
         )
         # Write only the validation result: writing back the status read
         # before the (slow) full-scan validation would silently undo an
@@ -389,6 +390,7 @@ class DraftReviewService(BaseService):
         }
         result = DataIOValidator().validate_tabular(
             manifest=manifest_yaml, data_files=data_files, deep_check=False, full_scan=True,
+            use_manifest_paths=False,
         )
 
         try:

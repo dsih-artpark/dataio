@@ -1,18 +1,21 @@
 from __future__ import annotations
 
 import json
-import tempfile
 
-from fastapi import APIRouter, File, Form, UploadFile
+from fastapi import APIRouter, Depends, File, Form, UploadFile
 
+from dataio.api.auth import get_user
 from dataio.api.services.platform_manifest_validation_service import (
     apply_platform_manifest_checks,
 )
 from dataio.validate import DataIOValidationService, DatasetKind, ValidationRequest
 
-validate_router = APIRouter(prefix="/api/v1/validate", tags=["validate"])
+validate_router = APIRouter(
+    prefix="/api/v1/validate", tags=["validate"], dependencies=[Depends(get_user)]
+)
 validation_service = DataIOValidationService(
-    platform_manifest_checker=apply_platform_manifest_checks
+    platform_manifest_checker=apply_platform_manifest_checks,
+    allow_local_files=False,
 )
 
 
@@ -41,14 +44,10 @@ async def validate_tabular(
     table_file: UploadFile = File(...),  # noqa: B008
     deep_check: bool = Form(False),
 ):
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".csv") as handle:
-        handle.write(await table_file.read())
-        csv_path = handle.name
-
     request = ValidationRequest(
         dataset_kind=DatasetKind.TABULAR,
         manifest_source=await manifest_file.read(),
-        data_files={table_name: csv_path},
+        data_files={table_name: await table_file.read()},
         deep_check=deep_check,
     )
     return validation_service.validate(request).model_dump()

@@ -298,7 +298,8 @@ class WebAdminService(BaseService):
         self.admin_dataset_service = AdminDatasetService()
         self.draft_review_service = DraftReviewService()
         self.validation_service = DataIOValidationService(
-            platform_manifest_checker=apply_platform_manifest_checks
+            platform_manifest_checker=apply_platform_manifest_checks,
+            allow_local_files=False,
         )
 
     def _require_admin(self, user: User) -> None:

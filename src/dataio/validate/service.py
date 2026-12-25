@@ -23,13 +23,26 @@ class DataIOValidationService:
         *,
         platform_manifest_checker: Callable[[DatasetManifest, ValidationResult], None]
         | None = None,
+        allow_local_files: bool = True,
     ) -> None:
+        """
+        `allow_local_files` lets a request name files on this computer. The command
+        line and Python SDK need it. A web service must pass False, so that only
+        the uploaded content is checked.
+        """
         self.platform_manifest_checker = platform_manifest_checker
+        self.allow_local_files = allow_local_files
 
     def validate(self, request: ValidationRequest) -> ValidationResult:
+        if not self.allow_local_files:
+            request = _uploaded_content_only(request)
         result = ValidationResult(dataset_kind=request.dataset_kind.value)
-        source_map = build_manifest_source_map(request.manifest_source)
+        source_map: dict[str, tuple[int, int]] = {}
         try:
+            # First, because it refuses a manifest that is too large to load.
+            source_map = build_manifest_source_map(
+                request.manifest_source, limit_size=not request.allow_local_files
+            )
             manifest = load_manifest(request.manifest_source)
         except ValidationError as exc:
             for finding in _validation_error_findings(exc, source_map):
@@ -93,6 +106,22 @@ class DataIOValidationService:
         return result
 
 
+def _uploaded_content_only(request: ValidationRequest) -> ValidationRequest:
+    """The loaders take text as a path or as content, but bytes only as content."""
+
+    def as_content(source):
+        return source.encode("utf-8", errors="replace") if isinstance(source, str) else source
+
+    return request.model_copy(
+        update={
+            "manifest_source": as_content(request.manifest_source),
+            "data": as_content(request.data),
+            "data_files": {name: as_content(source) for name, source in request.data_files.items()},
+            "allow_local_files": False,
+        }
+    )
+
+
 def _validation_error_findings(
     exc: ValidationError,
     source_map: dict[str, tuple[int, int]],
@@ -105,7 +134,7 @@ def _validation_error_findings(
             Finding(
                 severity="error",
                 code="invalid_manifest",
-                message=error.get("msg", str(exc)),
+                message=error["msg"],
                 path=path,
                 line=line,
                 column=column,

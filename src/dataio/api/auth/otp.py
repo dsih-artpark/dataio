@@ -49,6 +49,34 @@ def hash_otp_code(email: str, purpose: str, code: str) -> str:
     return f"{OTP_HASH_PREFIX}{digest}"
 
 
+def check_resend_cooldown(session, email: str, purpose: str) -> None:
+    """Raise ValueError if a code went to this address too recently to send another."""
+    recent_cutoff = datetime.now(timezone.utc) - timedelta(minutes=OTP_RATE_LIMIT_MINUTES)
+    recent_otp = (
+        session.query(OTPToken)
+        .filter(
+            OTPToken.email == email,
+            OTPToken.purpose == purpose,
+            OTPToken.created_at > recent_cutoff,
+            OTPToken.used_at.is_(None),
+        )
+        .first()
+    )
+
+    if recent_otp:
+        # Handle timezone-naive datetimes from database
+        created_at = recent_otp.created_at
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=timezone.utc)
+        time_remaining = (
+            created_at + timedelta(minutes=OTP_RATE_LIMIT_MINUTES)
+        ) - datetime.now(timezone.utc)
+        seconds = max(0, ceil(time_remaining.total_seconds()))
+        raise ValueError(
+            f"Please wait {seconds} seconds before requesting another code"
+        )
+
+
 def create_otp(
     email: str,
     purpose: str = "login",
@@ -60,9 +88,9 @@ def create_otp(
     Args:
         email: The email address to associate with the OTP
         purpose: The purpose of the OTP: 'login', 'registration',
-            'account_deletion', 'verify_email', 'invite', or
+            'account_deletion', 'verify_email', 'invite', 'download', or
             'dataset_deletion:<dataset id>'. The database only accepts
-            these (otp_tokens_purpose_check, migrations 010 and 025); a new
+            these (otp_tokens_purpose_check, migrations 010, 025 and 034); a new
             purpose needs a migration, or the insert fails.
         expires_minutes: How long the OTP is valid
 
@@ -74,31 +102,7 @@ def create_otp(
     """
     session = DBSession()
     try:
-        # Check for recent OTP requests (rate limiting)
-        recent_cutoff = datetime.now(timezone.utc) - timedelta(minutes=OTP_RATE_LIMIT_MINUTES)
-        recent_otp = (
-            session.query(OTPToken)
-            .filter(
-                OTPToken.email == email,
-                OTPToken.purpose == purpose,
-                OTPToken.created_at > recent_cutoff,
-                OTPToken.used_at.is_(None),
-            )
-            .first()
-        )
-
-        if recent_otp:
-            # Handle timezone-naive datetimes from database
-            created_at = recent_otp.created_at
-            if created_at.tzinfo is None:
-                created_at = created_at.replace(tzinfo=timezone.utc)
-            time_remaining = (
-                created_at + timedelta(minutes=OTP_RATE_LIMIT_MINUTES)
-            ) - datetime.now(timezone.utc)
-            seconds = max(0, ceil(time_remaining.total_seconds()))
-            raise ValueError(
-                f"Please wait {seconds} seconds before requesting another code"
-            )
+        check_resend_cooldown(session, email, purpose)
 
         # Invalidate any existing unused OTPs for this email/purpose
         session.query(OTPToken).filter(
@@ -153,7 +157,8 @@ def verify_otp(
     """
     session = DBSession()
     try:
-        # Find the most recent unused OTP for this email/purpose
+        # Find the most recent unused OTP for this email/purpose. The row stays
+        # locked until commit, so guesses sent at the same time are each counted.
         otp_token = (
             session.query(OTPToken)
             .filter(
@@ -163,6 +168,7 @@ def verify_otp(
                 OTPToken.expires_at > datetime.now(timezone.utc),
             )
             .order_by(OTPToken.created_at.desc())
+            .with_for_update()
             .first()
         )
 

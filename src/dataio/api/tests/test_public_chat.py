@@ -204,7 +204,7 @@ def test_daily_cap_for_all_visitors_has_its_own_message(monkeypatch):
     client = TestClient(importlib.import_module("dataio.api").app)
     response = client.post("/api/v1/web/public/chat/stream", json={"message": "hi"})
     assert response.status_code == 429
-    assert response.json()["detail"].startswith("The assistant has had a lot of questions today")
+    assert response.json()["detail"].startswith("Mitra has had a lot of questions today")
 
 
 def test_answers_stream_through_nginx_without_buffering(monkeypatch):

@@ -768,3 +768,30 @@ def test_generate_draft_raises_when_collection_does_not_exist(monkeypatch):
             data_owner_name="DAHD",
         )
     assert exc_info.value.status_code == 400
+
+
+def test_a_new_draft_checks_only_its_own_csvs(tmp_path):
+    stored = tmp_path / "main.csv"
+    stored.write_text("count\n1\n", encoding="utf-8")
+    (tmp_path / "other.csv").write_text("marker_column\nmarker_value\n", encoding="utf-8")
+    dictionary = {"count": {"type": "int", "description": "Count", "nullable": False}}
+    manifest = {
+        "metadataSpecVersion": "v2",
+        "datasetTitle": "Foo",
+        "datasetSlug": "cs0007ds0112-foo",
+        "datasetDescription": "Foo",
+        "source": "Foo",
+        "category": {"ID": "CS", "name": "Census"},
+        "collection": {"ID": "CS0007", "name": "Foo"},
+        "datasetID": "CS0007DS0112",
+        "tables": {
+            "main": {"description": "d", "data_dictionary": dictionary},
+            str(tmp_path / "other"): {"description": "d", "data_dictionary": dictionary},
+        },
+    }
+
+    result = draft_service._validate_manifest(manifest, {"main": str(stored)})
+
+    assert result.summary.rows_checked == 1
+    assert "marker" not in result.model_dump_json()
+    assert "missing_table_file" in [f.code for f in result.findings]

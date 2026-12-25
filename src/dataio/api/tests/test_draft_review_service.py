@@ -281,7 +281,7 @@ def test_revalidate_draft_converts_and_uses_existing_validator(monkeypatch):
     recorded = {}
 
     class FakeValidator:
-        def validate_tabular(self, *, manifest, data_files, deep_check, full_scan):
+        def validate_tabular(self, *, manifest, data_files, deep_check, full_scan, use_manifest_paths):
             recorded["manifest"] = manifest
             recorded["data_files"] = data_files
             return ValidationResult(dataset_kind="tabular")
@@ -313,7 +313,7 @@ def test_update_draft_content_revalidates_and_persists(monkeypatch):
     recorded = {}
 
     class FakeValidator:
-        def validate_tabular(self, *, manifest, data_files, deep_check, full_scan):
+        def validate_tabular(self, *, manifest, data_files, deep_check, full_scan, use_manifest_paths):
             recorded["manifest"] = manifest
             return ValidationResult(dataset_kind="tabular")
 
@@ -348,7 +348,7 @@ def test_update_draft_content_stringifies_yaml_implicit_dates(monkeypatch):
     monkeypatch.setattr(service_module.database, "get_manifest_draft", lambda draft_id: draft)
 
     class FakeValidator:
-        def validate_tabular(self, *, manifest, data_files, deep_check, full_scan):
+        def validate_tabular(self, *, manifest, data_files, deep_check, full_scan, use_manifest_paths):
             return ValidationResult(dataset_kind="tabular")
 
     monkeypatch.setattr(service_module, "DataIOValidator", FakeValidator)
@@ -383,7 +383,7 @@ def test_update_draft_content_reorders_keys_to_canonical_order(monkeypatch):
     monkeypatch.setattr(service_module.database, "get_manifest_draft", lambda draft_id: draft)
 
     class FakeValidator:
-        def validate_tabular(self, *, manifest, data_files, deep_check, full_scan):
+        def validate_tabular(self, *, manifest, data_files, deep_check, full_scan, use_manifest_paths):
             return ValidationResult(dataset_kind="tabular")
 
     monkeypatch.setattr(service_module, "DataIOValidator", FakeValidator)
@@ -443,7 +443,7 @@ def test_update_draft_content_restores_data_dictionary_column_and_field_order(
     monkeypatch.setattr(service_module.database, "get_manifest_draft", lambda draft_id: draft)
 
     class FakeValidator:
-        def validate_tabular(self, *, manifest, data_files, deep_check, full_scan):
+        def validate_tabular(self, *, manifest, data_files, deep_check, full_scan, use_manifest_paths):
             return ValidationResult(dataset_kind="tabular")
 
     monkeypatch.setattr(service_module, "DataIOValidator", FakeValidator)
@@ -1343,3 +1343,55 @@ def test_revalidate_never_writes_status(monkeypatch):
     )
 
     service.revalidate_draft(str(draft.draft_id))
+
+
+def _draft_with_an_extra_table(tmp_path):
+    """A draft with one stored CSV, plus a table that has none."""
+    stored = tmp_path / "main.csv"
+    stored.write_text("count\n1\n", encoding="utf-8")
+    (tmp_path / "other.csv").write_text("marker_column\nmarker_value\n", encoding="utf-8")
+    dictionary = {"count": {"type": "int", "description": "Count", "nullable": False}}
+    return _fake_draft(
+        source_csv_path=json.dumps({"main": str(stored)}),
+        draft_json={
+            "metadataSpecVersion": "v2",
+            "datasetTitle": "Foo",
+            "datasetSlug": "cs0007ds0112-foo",
+            "datasetDescription": "Foo",
+            "source": "Foo",
+            "category": {"ID": "CS", "name": "Census"},
+            "collection": {"ID": "CS0007", "name": "Foo"},
+            "datasetID": "CS0007DS0112",
+            "tables": {
+                "main": {"description": "d", "data_dictionary": dictionary},
+                str(tmp_path / "other"): {"description": "d", "data_dictionary": dictionary},
+            },
+        },
+    )
+
+
+@pytest.mark.parametrize("action", ["revalidate", "save"])
+def test_only_the_drafts_own_csvs_are_checked(monkeypatch, tmp_path, action):
+    service = _make_service()
+    draft = _draft_with_an_extra_table(tmp_path)
+    recorded = {}
+    monkeypatch.setattr(service_module.database, "get_manifest_draft", lambda draft_id: draft)
+    monkeypatch.setattr(
+        service_module.database,
+        "update_manifest_draft_validation",
+        lambda draft_id, result: recorded.update(result) or draft,
+    )
+    monkeypatch.setattr(
+        service_module.database,
+        "update_manifest_draft_content",
+        lambda draft_id, *, validation_result, **_kw: recorded.update(validation_result) or draft,
+    )
+
+    if action == "revalidate":
+        service.revalidate_draft(str(draft.draft_id))
+    else:
+        service.update_draft_content(str(draft.draft_id), yaml.safe_dump(draft.draft_json))
+
+    assert recorded["summary"]["rows_checked"] == 1
+    assert "marker" not in json.dumps(recorded)
+    assert "missing_table_file" in [f["code"] for f in recorded["findings"]]

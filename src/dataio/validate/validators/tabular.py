@@ -16,10 +16,12 @@ class TabularValidator(ValidatorPlugin):
         table_name: str,
         manifest: DatasetManifest,
         request: ValidationRequest,
-    ) -> tuple[str | None, bool]:
+    ) -> tuple[str | bytes | None, bool]:
         inline_source = request.data_files.get(table_name)
         if inline_source is not None:
             return inline_source, True
+        if not request.allow_local_files:
+            return None, True
         return manifest.datasetTables[table_name].path, False
 
     def supports(self, request: ValidationRequest) -> bool:
@@ -38,6 +40,19 @@ class TabularValidator(ValidatorPlugin):
                 manifest,
                 request,
             )
+            if not request.allow_local_files and data_source is None and (table.required or table.path):
+                # The same answer whether or not the manifest's path exists here.
+                result.add_finding(
+                    Finding(
+                        severity="error",
+                        code="missing_table_file",
+                        message=f"No data was uploaded for table '{table_name}'.",
+                        table=table_name,
+                        path=f"datasetTables.{table_name}.path",
+                        rule_id="required_table_file",
+                    )
+                )
+                continue
             if table.required and not data_source:
                 result.add_finding(
                     Finding(

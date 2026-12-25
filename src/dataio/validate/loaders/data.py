@@ -20,7 +20,8 @@ def load_tabular_rows(source: str | bytes, max_rows: int | None = None) -> list[
     # inline strip below drop it so it isn't read into the first column name.
     rows: list[dict[str, Any]] = []
     if isinstance(source, bytes):
-        with io.StringIO(source.decode("utf-8-sig")) as handle:
+        # newline="" as for files below: every kind of line ending works.
+        with io.StringIO(source.decode("utf-8-sig"), newline="") as handle:
             reader = csv.DictReader(handle)
             for index, row in enumerate(reader):
                 rows.append(dict(row))

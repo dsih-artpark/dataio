@@ -41,7 +41,8 @@ class AdminDatasetService(BaseService):
         super().__init__()
         self.filestore_service = FilestoreService()
         self.validation_service = DataIOValidationService(
-            platform_manifest_checker=apply_platform_manifest_checks
+            platform_manifest_checker=apply_platform_manifest_checks,
+            allow_local_files=False,
         )
         self.db_session_factory = sessionmaker(bind=engine)
 

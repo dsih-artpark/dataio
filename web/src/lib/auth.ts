@@ -152,10 +152,12 @@ export async function loginWithOTP(email: string, code: string): Promise<{
 
 /**
  * Logout and clear state.
+ * Returns Keycloak's logout page for an ARTPARK SSO session, otherwise null.
  */
-export async function logout(): Promise<void> {
-  await api.logout();
+export async function logout(): Promise<string | null> {
+  const logoutUrl = await api.logout();
   resetAuthState();
+  return logoutUrl;
 }
 
 /**
@@ -190,7 +192,10 @@ export async function redirectIfAuthenticated(): Promise<boolean> {
   if (
     hashParams.get('oauth') === 'success' ||
     hashParams.get('needs_passkey') === 'true' ||
-    hashParams.get('verification_status') === 'pending'
+    hashParams.get('verification_status') === 'pending' ||
+    // A failed ARTPARK login: stay and show why. Moving on would hide the error,
+    // and could open the page as whoever this browser was logged in as before.
+    hashParams.has('error')
   ) {
     return true;
   }

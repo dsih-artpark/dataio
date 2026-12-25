@@ -63,7 +63,7 @@ def test_oauth_callback_redirects_to_next_target_on_success():
     )
 
     assert response.status_code == 302
-    assert response.headers["location"] == "http://localhost:3000/admin/datasets"
+    assert response.headers["location"] == "http://localhost:3000/admin/datasets?login=oauth"
 
     app.dependency_overrides.clear()
     client.cookies.clear()
@@ -89,7 +89,7 @@ def test_oauth_callback_uses_login_flow_when_passkey_setup_needed():
     )
 
     assert response.status_code == 302
-    assert response.headers["location"].startswith("http://localhost:3000/login#")
+    assert response.headers["location"].startswith("http://localhost:3000/login?login=oauth#")
     assert "needs_passkey=true" in response.headers["location"]
     assert "next=%2Fadmin%2Fdatasets" in response.headers["location"]
 

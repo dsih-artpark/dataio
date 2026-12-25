@@ -31,6 +31,15 @@ function GitHubIcon() {
   );
 }
 
+function ArtparkIcon() {
+  return (
+    <svg viewBox="0 0 24 24" class="h-5 w-5" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3Z" />
+      <path strokeLinecap="round" strokeLinejoin="round" d="m9 12 2 2 4-4" />
+    </svg>
+  );
+}
+
 function PasskeyIcon() {
   return (
     <svg viewBox="0 0 24 24" class="h-5 w-5" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8">
@@ -38,6 +47,21 @@ function PasskeyIcon() {
     </svg>
   );
 }
+
+
+// Codes the server puts in `#error=` when an ARTPARK login could not finish
+// (src/dataio/api/routers/web.py, _LOGIN_ERROR_CODES). Unknown codes get the
+// last, general message.
+const ARTPARK_LOGIN_ERRORS: Record<string, string> = {
+  artpark_pending_approval:
+    'Your ARTPARK account is pending approval. You will get an email once it is approved.',
+  account_pending: 'Your account is pending administrator approval.',
+  account_suspended: 'This account has been suspended. Please contact an administrator.',
+  account_rejected: 'Your account approval request was rejected. Please contact support.',
+  group_account: 'Groups cannot sign in to the web application',
+  artpark_email_unverified: 'ARTPARK account must have a verified email',
+  artpark_login_failed: 'ARTPARK login failed. Please try again.',
+};
 
 export default function LoginForm() {
   const [step, setStep] = useState<LoginStep>('email');
@@ -48,6 +72,7 @@ export default function LoginForm() {
   const [authProviders, setAuthProviders] = useState({
     google: false,
     github: false,
+    keycloak: false,
     passkey: isWebAuthnSupported(),
   });
 
@@ -61,9 +86,16 @@ export default function LoginForm() {
         setAuthProviders({
           google: false,
           github: false,
+          keycloak: false,
           passkey: isWebAuthnSupported(),
         });
       });
+
+    // For example "Your ARTPARK session has ended", kept when a refresh was refused.
+    const loginNotice = api.takeLoginNotice();
+    if (loginNotice) {
+      setError(loginNotice);
+    }
 
     const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
     const oauthSuccess = hash.get('oauth') === 'success';
@@ -71,9 +103,22 @@ export default function LoginForm() {
     const verificationStatus = hash.get('verification_status');
     const verificationMessage = hash.get('verification_message');
     const nextTarget = hash.get('next');
+    // Set by the ARTPARK login when it could not finish (for example, a blocked account).
+    const oauthError = hash.get('error');
 
     if (nextTarget) {
       setPostLoginRedirect(nextTarget);
+    }
+
+    if (oauthError) {
+      // Only our own text is shown: a crafted link cannot put its words here.
+      setError(
+        Object.prototype.hasOwnProperty.call(ARTPARK_LOGIN_ERRORS, oauthError)
+          ? ARTPARK_LOGIN_ERRORS[oauthError]
+          : ARTPARK_LOGIN_ERRORS.artpark_login_failed
+      );
+      window.history.replaceState({}, document.title, '/login');
+      return;
     }
 
     if (verificationStatus === 'pending') {
@@ -257,6 +302,16 @@ export default function LoginForm() {
       )}
 
       <div class="space-y-3">
+        {authProviders.keycloak && (
+          <button
+            onClick={() => api.startOAuth('keycloak', getPostLoginRedirect())}
+            disabled={loading}
+            class="btn-secondary w-full flex items-center justify-center gap-3"
+          >
+            <ArtparkIcon />
+            Continue with ARTPARK
+          </button>
+        )}
         {authProviders.google && (
           <button
             onClick={() => api.startOAuth('google', getPostLoginRedirect())}
@@ -289,7 +344,7 @@ export default function LoginForm() {
         )}
       </div>
 
-      {(authProviders.google || authProviders.github || authProviders.passkey) && (
+      {(authProviders.keycloak || authProviders.google || authProviders.github || authProviders.passkey) && (
         <div class="relative">
           <div class="absolute inset-0 flex items-center">
             <div class="w-full border-t border-gray-200" />
